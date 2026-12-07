@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="description" content="車牌辨識紀錄離線分析手帳：跨夜時段過濾、車號彙總、聚集處所排行、共現同行偵測與互動地圖。">
+    <meta name="author" content="LiangHao">
+    <title>車行軌跡手帳 | LPR 聚集時間與處所分析</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2218%22 fill=%22%23FAF7F0%22 stroke=%22%232B4C6F%22 stroke-width=%226%22/><text x=%2250%22 y=%2268%22 text-anchor=%22middle%22 font-size=%2252%22>📓</text></svg>">
+
+    <!-- 100% 本機靜態資源，不連外部 CDN -->
+    <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <!-- 頂部手帳標題列 -->
+    <header class="topbar">
+        <div class="topbar-brand">
+            <div class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>
+                    <circle cx="12.5" cy="9.5" r="2.2"/>
+                    <path d="M12.5 11.7V15"/>
+                </svg>
+            </div>
+            <h1>車行軌跡手帳</h1>
+            <span class="offline-inline" title="所有 Excel 解析與過濾運算皆於本機瀏覽器執行，資料不離機">
+                <span class="dot-live"></span>本機離線
+            </span>
+        </div>
+
+        <div class="topbar-status" id="headerStats" aria-live="polite">
+            <span class="stat-text muted">尚未匯入報表</span>
+        </div>
+
+        <div class="topbar-actions">
+            <label class="btn btn-primary" for="fileInput" title="載入新報表（支援一次選取多份 .xlsx / .xls / .csv）">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>匯入報表</span>
+            </label>
+            <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" multiple hidden>
+
+            <label class="btn btn-ghost hidden" id="btnAppendLabel" for="appendFileInput" title="保留目前資料並追加合併其他報表（自動排除完全重複列）">
+                <span>＋追加</span>
+            </label>
+            <input type="file" id="appendFileInput" accept=".xlsx,.xls,.csv" multiple hidden>
+
+            <button type="button" class="btn btn-sage" id="btnExport" disabled title="匯出目前篩選結果（含車號彙總、聚集處所、伴隨車組、共現事件、篩選明細）">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>匯出 Excel</span>
+            </button>
+
+            <button type="button" class="btn btn-ghost mobile-only" id="btnMobileToggleView" aria-label="切換清單與地圖">
+                地圖檢視
+            </button>
+        </div>
+    </header>
+
+    <!-- 全域拖曳遮罩 -->
+    <div class="drop-overlay" id="dropOverlay" aria-hidden="true">
+        <div class="drop-overlay-card">
+            <div class="drop-icon">📂</div>
+            <div class="drop-title">放開滑鼠以匯入車行報表</div>
+            <div class="drop-desc">支援 .xlsx / .xls / .csv，可一次拖入多份檔案合併分析</div>
+        </div>
+    </div>
+
+    <!-- 主工作區：左側全高清單手帳 ＋ 右側滿版地圖與可收折底部寬版時間軸 -->
+    <main class="workspace" id="workspace">
+        <!-- 左側分析手帳欄（全高優先給清單） -->
+        <aside class="notebook-pane" id="notebookPane">
+            <!-- 精簡頂部搜尋＋目前篩選條件摘要卡 -->
+            <section class="paper-card search-card" aria-label="搜尋與篩選摘要">
+                <div class="search-line">
+                    <div class="search-box">
+                        <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                        <input type="text" id="keywordInput" placeholder="搜尋處所關鍵字或車號…" aria-label="搜尋處所關鍵字或車號">
+                        <button type="button" class="icon-clear hidden" id="btnClearKeyword" aria-label="清除搜尋">✕</button>
+                    </div>
+                    <button type="button" class="btn-subtle" id="btnToggleAdvanced" aria-expanded="false">
+                        進階 <span class="adv-dot hidden" id="advActiveDot"></span>
+                    </button>
+                </div>
+
+                <!-- 同步顯示底部時間軸條件，點擊可快速展開／焦點底部時間軸 -->
+                <button type="button" class="active-filter-bar" id="leftFilterSummary" title="點擊展開或聚焦下方時段與日期列">
+                    <span class="afb-label">篩選</span>
+                    <span class="afb-text" id="leftFilterSummaryText">22:00–03:00（跨午夜）｜全部</span>
+                    <span class="afb-action" id="leftFilterSummaryAction">調整 ▾</span>
+                </button>
+
+                <!-- 可摺疊進階條件（同車同點去重秒數） -->
+                <div class="advanced-drawer hidden" id="advancedDrawer">
+                    <div class="adv-row">
+                        <label class="inline-check" title="同一車號在同一監視器處所短時間內重複辨識時，合併為 1 筆計算">
+                            <input type="checkbox" id="chkDedup" checked>
+                            <span>同車同點</span>
+                        </label>
+                        <input type="number" id="dedupSeconds" min="0" max="600" step="5" value="15" aria-label="去重秒數">
+                        <span class="unit-label">秒內去重</span>
+                        <span class="dedup-count" id="dedupSavedInfo"></span>
+                    </div>
+                </div>
+
+                <!-- 已排除車牌標籤區 -->
+                <div class="excluded-bar hidden" id="excludedBar">
+                    <span class="excluded-label">已排除：</span>
+                    <div class="excluded-chips" id="excludedChips"></div>
+                    <button type="button" class="btn-link" id="btnRestoreAllExcluded">全部還原</button>
+                </div>
+            </section>
+
+            <!-- 全高簡潔手帳橫線分頁清單 -->
+            <section class="paper-card results-card" aria-label="分析結果">
+                <nav class="bookmark-tabs" role="tablist">
+                    <button type="button" class="bm-tab active" data-tab="vehicles" role="tab" aria-selected="true">
+                        車號 <span class="tab-num" id="badgeVehicles">0</span>
+                    </button>
+                    <button type="button" class="bm-tab" data-tab="hotspots" role="tab" aria-selected="false">
+                        處所 <span class="tab-num" id="badgeHotspots">0</span>
+                    </button>
+                    <button type="button" class="bm-tab" data-tab="cooccur" role="tab" aria-selected="false">
+                        共現 <span class="tab-num num-alert" id="badgeCooccur">0</span>
+                    </button>
+                    <button type="button" class="bm-tab" data-tab="records" role="tab" aria-selected="false">
+                        明細 <span class="tab-num" id="badgeRecords">0</span>
+                    </button>
+                </nav>
+
+                <!-- 分頁 1：車號彙總（點車號＝單選聚焦，點核取方塊＝多選疊加） -->
+                <div class="tab-pane active" id="tab-vehicles">
+                    <div class="pane-toolbar">
+                        <span class="toolbar-hint">點車號單選・勾選框多選</span>
+                        <div class="toolbar-right">
+                            <select id="vehicleSort" class="mini-select" aria-label="車號排序方式">
+                                <option value="count">依次數</option>
+                                <option value="days">依天數</option>
+                                <option value="places">依處所數</option>
+                                <option value="plate">依車號</option>
+                            </select>
+                            <button type="button" class="txt-btn" id="btnSelectAllVehicles">全選</button>
+                            <button type="button" class="txt-btn" id="btnClearVehicleSelection">清空</button>
+                        </div>
+                    </div>
+                    <div class="ledger-list" id="vehicleList"></div>
+                </div>
+
+                <!-- 分頁 2：聚集處所排行 -->
+                <div class="tab-pane" id="tab-hotspots">
+                    <div class="pane-toolbar">
+                        <span class="toolbar-hint">點擊處所定位並標出經過車輛</span>
+                        <div class="toolbar-right">
+                            <select id="hotspotSort" class="mini-select" aria-label="處所排序方式">
+                                <option value="vehicles">依不同車數</option>
+                                <option value="count">依總次數</option>
+                                <option value="days">依天數</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="ledger-list" id="hotspotList"></div>
+                </div>
+
+                <!-- 分頁 3：共現／同行偵測（伴隨車組排行與單次事件同一捲動流，不互相擠壓） -->
+                <div class="tab-pane" id="tab-cooccur">
+                    <div class="pane-toolbar cooccur-bar">
+                        <div class="cooccur-param">
+                            <label for="coTimeMin">±</label>
+                            <input type="number" id="coTimeMin" min="1" max="120" value="10">
+                            <span>分</span>
+                        </div>
+                        <div class="cooccur-param">
+                            <label for="coDistMeter">≤</label>
+                            <input type="number" id="coDistMeter" min="0" max="2000" step="50" value="100">
+                            <span>公尺</span>
+                        </div>
+                        <div class="cooccur-param">
+                            <label for="coMinCars">≥</label>
+                            <input type="number" id="coMinCars" min="2" max="10" value="2">
+                            <span>車</span>
+                        </div>
+                    </div>
+                    <div class="cooccur-scroll-body">
+                        <div class="cooccur-pairs-box hidden" id="cooccurPairsBox"></div>
+                        <div class="ledger-list cooccur-events-list" id="cooccurList"></div>
+                    </div>
+                </div>
+
+                <!-- 分頁 4：篩選明細 -->
+                <div class="tab-pane" id="tab-records">
+                    <div class="pane-toolbar">
+                        <label class="inline-check">
+                            <input type="checkbox" id="chkRecordsSelectedOnly">
+                            <span>僅看地圖已選車輛</span>
+                        </label>
+                        <span class="toolbar-hint" id="recordsCountNote">0 筆</span>
+                    </div>
+                    <div class="ledger-list" id="recordsList"></div>
+                </div>
+            </section>
+        </aside>
+
+        <!-- 桌面版側欄收合拉把 -->
+        <button type="button" class="pane-collapse-btn" id="btnCollapsePane" title="收合或展開左側手帳面板" aria-label="收合或展開左側面板">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+
+        <!-- 右側工作區：上層滿版地圖 ＋ 下層可一鍵收折之寬版時段／日期橫條 -->
+        <section class="map-pane" id="mapPane" aria-label="車輛點位地圖與時段篩選">
+            <div class="map-stage" id="mapStage">
+                <div id="map" class="map-canvas"></div>
+
+                <!-- 地圖上方單行浮動列（收斂圖層設定至浮動選單，任何寬度皆不換行） -->
+                <div class="map-floating-bar">
+                    <div class="map-summary-pill" id="mapSummaryPill">
+                        <span class="pill-dot"></span>
+                        <span id="mapSummaryText">請匯入報表並點選車號以檢視點位</span>
+                    </div>
+
+                    <div class="map-controls">
+                        <label class="map-toggle" title="顯示同路段流向線（線寬代表通行次數，附稀疏代表箭頭）">
+                            <input type="checkbox" id="chkShowTrack" checked>
+                            <span>軌跡線</span>
+                        </label>
+
+                        <div class="map-layers-wrap" id="mapLayersWrap">
+                            <button type="button" class="map-btn" id="btnToggleLayers" aria-expanded="false" aria-controls="mapLayersPopover" title="調整熱點大小、柔和底圖與底圖來源">
+                                <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                                <span>圖層</span>
+                                <span class="caret" aria-hidden="true">▾</span>
+                            </button>
+                            <div class="map-layers-popover hidden" id="mapLayersPopover" role="dialog" aria-label="地圖圖層設定">
+                                <label class="layer-check-row" title="依該處所經過次數放大圓點以呈現熱點聚集程度">
+                                    <input type="checkbox" id="chkHotspotSize" checked>
+                                    <span>點位依熱點大小縮放</span>
+                                </label>
+                                <label class="layer-check-row" title="降低地圖底圖飽和度，讓車輛點位與軌跡線更醒目">
+                                    <input type="checkbox" id="chkSoftTiles" checked>
+                                    <span>柔和手帳淡化底圖</span>
+                                </label>
+                                <div class="layer-select-row">
+                                    <label for="basemapSelect">底圖來源</label>
+                                    <select id="basemapSelect" class="map-select" aria-label="地圖底圖樣式">
+                                        <option value="nlsc">國土測繪中文圖</option>
+                                        <option value="osm">OSM 街道圖</option>
+                                        <option value="paper">離線紙面座標模式</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
+                        <button type="button" class="map-btn" id="btnFitBounds" title="自動縮放至目前所有點位">
+                            <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                            <span>全覽</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 斷網降級提示列 -->
+                <div class="map-offline-banner hidden" id="offlineBanner" role="status">
+                    <span>偵測到外部圖磚無法連線，已自動切換為<strong>離線紙面座標模式</strong>（點位與聚集相對位置皆可正常分析）。</span>
+                    <button type="button" class="btn-link" id="btnRetryTiles">重試底圖</button>
+                </div>
+
+                <!-- 地圖右下角已選車輛圖例 -->
+                <div class="map-legend hidden" id="mapLegend" aria-label="地圖車輛圖例"></div>
+            </div>
+
+            <!-- 底部寬版「1. 篩選時段（24H）＋ 2. 選日期」可一鍵收折橫條 -->
+            <section class="timeline-dock" id="timelineDock" aria-label="篩選時段與日期時間軸">
+                <!-- 收合態：34px 單行精簡摘要條（點擊即展開） -->
+                <div class="dock-collapsed-bar" id="dockCollapsedBar" role="button" tabindex="0" aria-label="展開底部時段與日期時間軸">
+                    <div class="dock-collapsed-info">
+                        <span class="title-tape"></span>
+                        <span class="dock-collapsed-title">時段與日期</span>
+                        <span class="dock-collapsed-summary" id="dockSummaryText">22:00–03:00（跨午夜）｜全部</span>
+                    </div>
+                    <span class="dock-toggle-pill">展開時間軸 ▴</span>
+                </div>
+
+                <!-- 展開態：寬版 24H 柱狀圖＋整排日期場次 -->
+                <div class="dock-expanded-body" id="dockExpandedBody">
+                    <div class="dock-top-row">
+                        <div class="dock-top-left">
+                            <h2 class="card-title dock-title">
+                                <span class="title-tape"></span>1. 時段
+                            </h2>
+
+                            <div class="time-range-box dock-time-box">
+                                <div class="time-pair">
+                                    <select id="startHour" class="time-sel" aria-label="開始小時"></select>
+                                    <span class="colon">:</span>
+                                    <select id="startMin" class="time-sel" aria-label="開始分鐘"></select>
+                                </div>
+                                <span class="time-arrow" aria-hidden="true">→</span>
+                                <div class="time-pair">
+                                    <select id="endHour" class="time-sel" aria-label="結束小時"></select>
+                                    <span class="colon">:</span>
+                                    <select id="endMin" class="time-sel" aria-label="結束分鐘"></select>
+                                </div>
+                            </div>
+
+                            <div class="head-badges">
+                                <button type="button" class="custom-hours-tag hidden" id="customHoursBadge" title="點擊清除自選小時並切回連續時段"></button>
+                                <span class="overnight-tag" id="overnightBadge" title="開始時間晚於結束時間，自動跨午夜比對">跨午夜</span>
+                            </div>
+
+                            <div class="preset-inline" aria-label="常用時段">
+                                <button type="button" class="chip active" data-preset="22:00,03:00">深夜 22–03</button>
+                                <button type="button" class="chip" data-preset="00:00,06:00">凌晨 00–06</button>
+                                <button type="button" class="chip" data-preset="18:00,06:00">夜間 18–06</button>
+                                <button type="button" class="chip" data-preset="00:00,23:59">全天 00–24</button>
+                            </div>
+                        </div>
+
+                        <div class="dock-top-right">
+                            <span class="chart-legend" aria-hidden="true">
+                                <i class="cl-dot cl-sel"></i>選中
+                                <i class="cl-dot cl-peak"></i>高峰
+                            </span>
+                            <span class="chart-hint" id="chartHoverInfo">右拖同日・左拉跨夜</span>
+                            <button type="button" class="mini-pill-toggle" id="btnHourMultiToggle" aria-pressed="false" title="開啟後可直接點擊多根柱狀進行多選（免按 Ctrl）">多選</button>
+                            <button type="button" class="dock-collapse-btn" id="btnToggleDock" title="收合底部時間軸，釋放滿版地圖高度">
+                                <span>收合</span>
+                                <span aria-hidden="true">▾</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 寬版 24H 互動柱狀圖 -->
+                    <div class="dock-chart-wrap">
+                        <div class="hourly-chart dock-hourly-chart" id="hourlyChart" role="img" aria-label="0時至23時車輛出現次數長條圖，可拖曳或點選多小時"></div>
+                        <div class="hourly-axis" aria-hidden="true">
+                            <span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>23</span>
+                        </div>
+                    </div>
+
+                    <!-- 2. 選日期（寬版單行攤平，多日免捲動） -->
+                    <div class="day-strip dock-day-strip hidden" id="dayStrip" aria-label="日期場次選擇">
+                        <div class="dock-day-label">
+                            <span class="chart-label">2. 日期</span>
+                            <span class="day-strip-hint" id="dayStripHint">當晚→隔日凌晨・Ctrl多選</span>
+                        </div>
+                        <div class="day-chips-wrap dock-day-wrap" id="dayChipsWrap">
+                            <div class="day-chips" id="dayChips"></div>
+                        </div>
+                        <button type="button" class="txt-btn hidden" id="btnToggleDayWrap">展開</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 初始空狀態：優雅手帳匯入卡（覆蓋整個右側工作區） -->
+            <div class="empty-stage" id="emptyStage">
+                <div class="empty-journal-card" id="emptyDropZone">
+                    <div class="journal-holes" aria-hidden="true">
+                        <span></span><span></span><span></span><span></span>
+                    </div>
+                    <div class="empty-body">
+                        <div class="empty-eyebrow">LPR FIELD NOTEBOOK</div>
+                        <h2>拖曳車牌辨識報表至此開始分析</h2>
+                        <p class="empty-desc">
+                            自動解析民國年時間（如 <code>115/12/01 11:04:28</code>）與經緯度座標。<br>
+                            拖曳下方寬版 24H 柱狀圖鎖定時段與日期，左側清單即可單／多選比對地圖軌跡與共現車組。
+                        </p>
+                        <div class="empty-actions">
+                            <label class="btn btn-primary btn-lg" for="fileInput">
+                                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                                選取 Excel / CSV 檔案
+                            </label>
+                        </div>
+                        <div class="empty-meta">
+                            <span>✓ 支援 .xlsx / .xls / .csv 多檔合併</span>
+                            <span>✓ 100% 本機瀏覽器運算，資料不離機</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- 輕量提示 Toast -->
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <!-- 100% 本機腳本 -->
+    <script src="vendor/leaflet/leaflet.js"></script>
+    <script src="vendor/xlsx/xlsx.bundle.js"></script>
+    <script src="js/tiles.js"></script>
+    <script src="js/parser.js"></script>
+    <script src="js/analyzer.js"></script>
+    <script src="js/map.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

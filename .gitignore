@@ -1,0 +1,11 @@
+# 系統與編輯器暫存
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+
+# 防止誤將實務車牌報表提交至版本庫
+*.xlsx
+*.xls
+*.csv

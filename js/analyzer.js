@@ -227,71 +227,208 @@
             }));
     }
 
-    /**
-     * 去除完全相同的重複紀錄（追加匯入同一報表時防膨脹）
-     */
-    function mergeUniqueRecords(existingRecords, newRecords) {
-        const seen = new Set();
-        const result = [];
-        let duplicatesSkipped = 0;
+    const DEDUP_DISTANCE_METERS = 40;
 
-        for (const r of existingRecords) {
-            const fp = `${r.plate}|${r.timestamp}|${r.rawRemark}|${r.lat ?? ''},${r.lng ?? ''}`;
-            seen.add(fp);
-            result.push(r);
+    function hasValidCoord(rec) {
+        return Boolean(
+            rec &&
+            rec.lat !== null && rec.lng !== null &&
+            Number.isFinite(rec.lat) && Number.isFinite(rec.lng)
+        );
+    }
+
+    function hasKnownLocation(rec) {
+        return Boolean(rec && (hasValidCoord(rec) || rec.hasOriginalRemark));
+    }
+
+    /**
+     * 兩筆紀錄的空間匹配判定：
+     * - 任一筆位置未知（無座標且無原始備註）→ false
+     * - 雙邊皆有座標 → 嚴格依實際距離 <= maxMeters（不因同名繞過距離檢查）
+     * - 僅單邊或雙邊缺座標 → 僅雙邊皆有原始備註且完全同名時視為同點
+     */
+    function isSpatiallyMatched(a, b, maxMeters) {
+        if (!hasKnownLocation(a) || !hasKnownLocation(b)) return false;
+        if (hasValidCoord(a) && hasValidCoord(b)) {
+            if (maxMeters <= 0) {
+                return a.lat === b.lat && a.lng === b.lng;
+            }
+            const degPad = maxMeters / 90000 + 0.001;
+            if (Math.abs(a.lat - b.lat) > degPad || Math.abs(a.lng - b.lng) > degPad) {
+                return false;
+            }
+            return haversineMeters(a.lat, a.lng, b.lat, b.lng) <= maxMeters;
         }
-        for (const r of newRecords) {
-            const fp = `${r.plate}|${r.timestamp}|${r.rawRemark}|${r.lat ?? ''},${r.lng ?? ''}`;
-            if (seen.has(fp)) {
-                duplicatesSkipped++;
-            } else {
-                seen.add(fp);
-                result.push(r);
+        return Boolean(a.hasOriginalRemark && b.hasOriginalRemark && a.rawRemark === b.rawRemark);
+    }
+
+    function pickRepresentativeCoord(records) {
+        const pts = [];
+        for (const r of records || []) {
+            if (hasValidCoord(r)) pts.push(r);
+        }
+        if (pts.length === 0) return { lat: null, lng: null };
+        if (pts.length === 1) return { lat: pts[0].lat, lng: pts[0].lng };
+        let latSum = 0;
+        let lngSum = 0;
+        for (const p of pts) {
+            latSum += p.lat;
+            lngSum += p.lng;
+        }
+        const cLat = latSum / pts.length;
+        const cLng = lngSum / pts.length;
+        let best = pts[0];
+        let bestDist = Infinity;
+        for (const p of pts) {
+            const d = haversineMeters(p.lat, p.lng, cLat, cLng);
+            if (d < bestDist || (d === bestDist && (p.lat < best.lat || (p.lat === best.lat && p.lng < best.lng)))) {
+                bestDist = d;
+                best = p;
             }
         }
-        result.sort((a, b) => a.timestamp - b.timestamp);
-        return { records: result, added: newRecords.length - duplicatesSkipped, duplicatesSkipped };
+        return { lat: best.lat, lng: best.lng };
+    }
+
+    function getRecordContentFingerprint(r) {
+        const rawPlate = r.rawPlate !== undefined && r.rawPlate !== null ? String(r.rawPlate) : String(r.plate || '');
+        const source = String(r.source || '');
+        const rawRemark = String(r.rawRemark || '');
+        const coord = `${r.lat ?? ''},${r.lng ?? ''}`;
+        return `${rawPlate}|${r.timestamp}|${source}|${rawRemark}|${coord}`;
+    }
+
+    function compareRecordsStable(a, b) {
+        if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+        const cmpStr = (x, y) => String(x || '').localeCompare(String(y || ''));
+        return (
+            cmpStr(a.plate, b.plate) ||
+            cmpStr(a.rawPlate, b.rawPlate) ||
+            cmpStr(a.source, b.source) ||
+            cmpStr(a.rawRemark, b.rawRemark) ||
+            ((a.lat ?? -999) - (b.lat ?? -999)) ||
+            ((a.lng ?? -999) - (b.lng ?? -999)) ||
+            cmpStr(a.fileName, b.fileName) ||
+            cmpStr(a.sheetName, b.sheetName) ||
+            ((a.sourceRow ?? 0) - (b.sourceRow ?? 0)) ||
+            cmpStr(a.id, b.id)
+        );
+    }
+
+    function extractSourceRefs(rec) {
+        if (Array.isArray(rec.sourceRefs) && rec.sourceRefs.length > 0) {
+            return rec.sourceRefs;
+        }
+        return [{
+            fileName: String(rec.fileName || ''),
+            sheetName: String(rec.sheetName || ''),
+            sourceRow: rec.sourceRow ?? null,
+            seq: String(rec.seq || '')
+        }];
+    }
+
+    function mergeSourceRefs(refsA, refsB) {
+        const map = new Map();
+        for (const ref of [...refsA, ...refsB]) {
+            const key = `${ref.fileName}|${ref.sheetName}|${ref.sourceRow ?? ''}|${ref.seq}`;
+            if (!map.has(key)) map.set(key, ref);
+        }
+        return Array.from(map.values()).sort((a, b) =>
+            String(a.fileName).localeCompare(String(b.fileName)) ||
+            String(a.sheetName).localeCompare(String(b.sheetName)) ||
+            ((a.sourceRow ?? 0) - (b.sourceRow ?? 0)) ||
+            String(a.seq).localeCompare(String(b.seq))
+        );
+    }
+
+    /**
+     * 統一匯入與追加去重（順序無關、保留原車號與來源差異，並保留來源追溯）
+     */
+    function mergeUniqueRecords(existingRecords, newRecords) {
+        const existingList = Array.isArray(existingRecords) ? existingRecords : [];
+        const newList = Array.isArray(newRecords) ? newRecords : [];
+        const byFp = new Map();
+
+        const upsert = (r) => {
+            const fp = getRecordContentFingerprint(r);
+            const incomingRefs = extractSourceRefs(r);
+            const cur = byFp.get(fp);
+            if (!cur) {
+                byFp.set(fp, {
+                    ...r,
+                    sourceRefs: mergeSourceRefs(incomingRefs, [])
+                });
+                return false;
+            }
+            const mergedRefs = mergeSourceRefs(cur.sourceRefs, incomingRefs);
+            const preferred = compareRecordsStable(r, cur) < 0 ? r : cur;
+            byFp.set(fp, {
+                ...preferred,
+                sourceRefs: mergedRefs
+            });
+            return true;
+        };
+
+        for (const r of existingList) upsert(r);
+        const beforeCount = byFp.size;
+
+        for (const r of newList) upsert(r);
+
+        const result = Array.from(byFp.values()).sort(compareRecordsStable);
+        const added = byFp.size - beforeCount;
+        const totalInput = existingList.length + newList.length;
+        const duplicatesSkipped = totalInput - result.length;
+        return { records: result, added, duplicatesSkipped, totalInput };
     }
 
     function deduplicateRecords(records, dedupSeconds) {
         if (!dedupSeconds || dedupSeconds <= 0 || records.length <= 1) {
-            return { records: records.slice(), removed: 0 };
+            return { records: records.slice(), removed: 0, nameOnlyRemoved: 0 };
         }
-        const sorted = records.slice().sort((a, b) => a.timestamp - b.timestamp);
+        const sorted = records.slice().sort(compareRecordsStable);
         const lastByPlate = new Map();
         const kept = [];
         let removed = 0;
+        let nameOnlyRemoved = 0;
         const thresholdMs = dedupSeconds * 1000;
 
         for (const rec of sorted) {
             const prevList = lastByPlate.get(rec.plate);
             let isDup = false;
-            if (prevList) {
+            let matchedByNameOnly = false;
+            if (prevList && hasKnownLocation(rec)) {
                 for (let i = prevList.length - 1; i >= 0; i--) {
                     const prev = prevList[i];
                     if (rec.timestamp - prev.timestamp > thresholdMs) break;
-                    const samePlace = rec.placeKey === prev.placeKey;
-                    const nearCoord =
-                        !samePlace &&
-                        rec.lat !== null && prev.lat !== null &&
-                        Math.abs(rec.lat - prev.lat) < 0.0006 &&
-                        Math.abs(rec.lng - prev.lng) < 0.0006 &&
-                        haversineMeters(rec.lat, rec.lng, prev.lat, prev.lng) <= 40;
-                    if (samePlace || nearCoord) {
+                    if (!hasKnownLocation(prev)) continue;
+
+                    if (hasValidCoord(rec) && hasValidCoord(prev)) {
+                        // 雙邊皆有座標：嚴格依實距 <= 40m 判斷，同名遠點絕不去重
+                        if (
+                            Math.abs(rec.lat - prev.lat) < 0.0006 &&
+                            Math.abs(rec.lng - prev.lng) < 0.0006 &&
+                            haversineMeters(rec.lat, rec.lng, prev.lat, prev.lng) <= DEDUP_DISTANCE_METERS
+                        ) {
+                            isDup = true;
+                            break;
+                        }
+                    } else if (rec.hasOriginalRemark && prev.hasOriginalRemark && rec.rawRemark === prev.rawRemark) {
+                        // 僅單邊或雙邊缺座標但皆具同名原始備註：依名稱去重並記錄依據
                         isDup = true;
+                        matchedByNameOnly = true;
                         break;
                     }
                 }
             }
             if (isDup) {
                 removed++;
+                if (matchedByNameOnly) nameOnlyRemoved++;
             } else {
                 kept.push(rec);
                 if (!lastByPlate.has(rec.plate)) lastByPlate.set(rec.plate, []);
                 lastByPlate.get(rec.plate).push(rec);
             }
         }
-        return { records: kept, removed };
+        return { records: kept, removed, nameOnlyRemoved };
     }
 
     function filterRecords(allRecords, options) {
@@ -481,12 +618,13 @@
                     color: (colorMap && colorMap.get(plate)) || PLATE_PALETTE[0]
                 }));
 
+            const repCoord = pickRepresentativeCoord(g.records);
             list.push({
                 placeKey: g.placeKey,
                 name: g.name,
                 hasOriginalRemark: g.hasOriginalRemark,
-                lat: g.coordCnt > 0 ? g.latSum / g.coordCnt : null,
-                lng: g.coordCnt > 0 ? g.lngSum / g.coordCnt : null,
+                lat: repCoord.lat,
+                lng: repCoord.lng,
                 count: g.count,
                 vehicleCount: vehicles.length,
                 days: g.daysSet.size,
@@ -509,31 +647,28 @@
     function detectCooccurrences(records, config, colorMap) {
         const cfg = config || {};
         const maxMinutes = Math.max(1, Number(cfg.maxMinutes) || 10);
-        const maxMeters = Math.max(0, Number(cfg.maxMeters) ?? 100);
+        const rawMeters = cfg.maxMeters;
+        const maxMeters =
+            rawMeters !== undefined && rawMeters !== null && rawMeters !== '' && Number.isFinite(Number(rawMeters))
+                ? Math.max(0, Number(rawMeters))
+                : 100;
         const minVehicles = Math.max(2, Number(cfg.minVehicles) || 2);
         const windowMs = maxMinutes * 60 * 1000;
 
-        const sorted = records.slice().sort((a, b) => a.timestamp - b.timestamp);
+        const sorted = records.slice().sort(compareRecordsStable);
         const rawEvents = [];
 
         for (let i = 0; i < sorted.length; i++) {
             const anchor = sorted[i];
+            if (!hasKnownLocation(anchor)) continue;
+
             const cluster = [anchor];
             const plateSet = new Set([anchor.plate]);
 
             for (let j = i + 1; j < sorted.length; j++) {
                 const cand = sorted[j];
                 if (cand.timestamp - anchor.timestamp > windowMs) break;
-
-                let spatialMatch = anchor.placeKey === cand.placeKey;
-                if (!spatialMatch && maxMeters > 0 && anchor.lat !== null && cand.lat !== null) {
-                    const degPad = maxMeters / 90000 + 0.001;
-                    if (Math.abs(anchor.lat - cand.lat) <= degPad && Math.abs(anchor.lng - cand.lng) <= degPad) {
-                        spatialMatch = haversineMeters(anchor.lat, anchor.lng, cand.lat, cand.lng) <= maxMeters;
-                    }
-                }
-
-                if (spatialMatch) {
+                if (isSpatiallyMatched(anchor, cand, maxMeters)) {
                     cluster.push(cand);
                     plateSet.add(cand.plate);
                 }
@@ -544,6 +679,7 @@
                     startTs: cluster[0].timestamp,
                     endTs: cluster[cluster.length - 1].timestamp,
                     placeKey: anchor.placeKey,
+                    anchorRec: anchor,
                     cluster
                 });
             }
@@ -552,13 +688,10 @@
         const merged = [];
         for (const ev of rawEvents) {
             const existing = merged.find((m) => {
-                const timeOverlap = ev.startTs <= m.endTs + windowMs * 0.5 && ev.endTs >= m.startTs - windowMs * 0.5;
+                // 僅合併時間實際重疊且符合使用者距離門檻之視窗，不以固定下限放寬門檻
+                const timeOverlap = ev.startTs <= m.endTs && ev.endTs >= m.startTs;
                 if (!timeOverlap) return false;
-                return (
-                    m.placeKey === ev.placeKey ||
-                    (m.lat !== null && ev.cluster[0].lat !== null &&
-                        haversineMeters(m.lat, m.lng, ev.cluster[0].lat, ev.cluster[0].lng) <= Math.max(maxMeters, 60))
-                );
+                return isSpatiallyMatched(m.anchorRec, ev.anchorRec, maxMeters);
             });
 
             if (existing) {
@@ -572,13 +705,11 @@
                 existing.endTs = Math.max(existing.endTs, ev.endTs);
             } else {
                 const recIds = new Set(ev.cluster.map((r) => r.id));
-                const firstWithCoord = ev.cluster.find((r) => r.lat !== null && r.lng !== null);
                 merged.push({
                     placeKey: ev.placeKey,
+                    anchorRec: ev.anchorRec,
                     startTs: ev.startTs,
                     endTs: ev.endTs,
-                    lat: firstWithCoord ? firstWithCoord.lat : null,
-                    lng: firstWithCoord ? firstWithCoord.lng : null,
                     recordIds: recIds,
                     records: ev.cluster.slice()
                 });
@@ -586,23 +717,18 @@
         }
 
         const events = merged.map((m, idx) => {
-            m.records.sort((a, b) => a.timestamp - b.timestamp);
+            m.records.sort(compareRecordsStable);
             const byPlate = new Map();
-            let latSum = 0, lngSum = 0, coordCnt = 0;
             const placeFreq = new Map();
 
             for (const r of m.records) {
                 if (!byPlate.has(r.plate)) byPlate.set(r.plate, []);
                 byPlate.get(r.plate).push(r);
-                if (r.lat !== null && r.lng !== null) {
-                    latSum += r.lat;
-                    lngSum += r.lng;
-                    coordCnt++;
-                }
                 placeFreq.set(r.placeName, (placeFreq.get(r.placeName) || 0) + 1);
             }
 
-            const mainPlace = Array.from(placeFreq.entries()).sort((a, b) => b[1] - a[1])[0][0];
+            const mainPlace = Array.from(placeFreq.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-Hant'))[0][0];
+            const repCoord = pickRepresentativeCoord(m.records);
             const members = Array.from(byPlate.entries()).map(([plate, recs]) => ({
                 plate,
                 color: (colorMap && colorMap.get(plate)) || PLATE_PALETTE[0],
@@ -610,21 +736,23 @@
                 firstTime: recs[0].rocDateTime,
                 shortTime: recs[0].timeStr,
                 timestamp: recs[0].timestamp
-            })).sort((a, b) => a.timestamp - b.timestamp);
+            })).sort((a, b) => a.timestamp - b.timestamp || a.plate.localeCompare(b.plate));
 
             const spanSec = Math.round((m.endTs - m.startTs) / 1000);
             return {
                 id: `CO-${idx + 1}`,
                 placeKey: m.placeKey,
                 placeName: mainPlace,
-                lat: coordCnt > 0 ? latSum / coordCnt : null,
-                lng: coordCnt > 0 ? lngSum / coordCnt : null,
+                lat: repCoord.lat,
+                lng: repCoord.lng,
                 startTs: m.startTs,
                 endTs: m.endTs,
                 startRocTime: m.records[0].rocDateTime,
                 endTimeStr: m.records[m.records.length - 1].timeStr,
                 spanSec,
                 spanLabel: formatDuration(spanSec),
+                maxMinutes,
+                maxMeters,
                 vehicleCount: members.length,
                 plates: members.map((x) => x.plate),
                 members,
@@ -637,23 +765,53 @@
     }
 
     /**
-     * 伴隨車輛（重複共現車組）彙總排行：
-     * 找出在多個時間或多個不同處所重複同時出現的車牌配對，過濾掉單次巧合路過
+     * 找出兩台車在同事件中直接同時符合時間差與空間門檻的配對證據
      */
-    function summarizeCooccurPairs(events, colorMap, filterOpts) {
+    function findDirectCooccurMatch(recsA, recsB, windowMs, maxMeters) {
+        let earliest = null;
+        for (const r1 of recsA) {
+            for (const r2 of recsB) {
+                if (Math.abs(r1.timestamp - r2.timestamp) > windowMs) continue;
+                if (!isSpatiallyMatched(r1, r2, maxMeters)) continue;
+                const earlierRec = r1.timestamp <= r2.timestamp ? r1 : r2;
+                if (!earliest || earlierRec.timestamp < earliest.timestamp) {
+                    earliest = earlierRec;
+                }
+            }
+        }
+        return earliest;
+    }
+
+    /**
+     * 伴隨車輛（重複共現車組）彙總排行：
+     * 逐對查核是否至少存在一組同時符合時間窗與距離門檻的直接紀錄，避免傳遞串鏈誤列未同行車組
+     */
+    function summarizeCooccurPairs(events, colorMap, filterOpts, coConfig) {
         const pairMap = new Map();
         const overnight = isOvernightFilter(filterOpts);
         const dayUnit = overnight ? '晚' : '天';
 
         for (const ev of events || []) {
-            const sortedPlates = ev.plates.slice().sort();
-            const firstRec = ev.records[0];
-            const dayKey = firstRec && filterOpts ? getRecordDayBucket(firstRec, filterOpts).key : (firstRec ? firstRec.isoDate : ev.startRocTime.slice(0, 9));
+            const evMinutes = ev.maxMinutes !== undefined ? ev.maxMinutes : ((coConfig && coConfig.maxMinutes) || 10);
+            const evMeters = ev.maxMeters !== undefined ? ev.maxMeters : ((coConfig && coConfig.maxMeters !== undefined) ? coConfig.maxMeters : 100);
+            const windowMs = Math.max(1, Number(evMinutes) || 10) * 60 * 1000;
+            const maxMeters = Math.max(0, Number(evMeters) || 0);
+
+            const byPlate = new Map();
+            for (const rec of ev.records || []) {
+                if (!byPlate.has(rec.plate)) byPlate.set(rec.plate, []);
+                byPlate.get(rec.plate).push(rec);
+            }
+            const sortedPlates = Array.from(byPlate.keys()).sort();
 
             for (let i = 0; i < sortedPlates.length; i++) {
                 for (let j = i + 1; j < sortedPlates.length; j++) {
                     const p1 = sortedPlates[i];
                     const p2 = sortedPlates[j];
+                    const matchedRec = findDirectCooccurMatch(byPlate.get(p1), byPlate.get(p2), windowMs, maxMeters);
+                    if (!matchedRec) continue;
+
+                    const dayKey = filterOpts ? getRecordDayBucket(matchedRec, filterOpts).key : matchedRec.isoDate;
                     const key = `${p1}|${p2}`;
                     let entry = pairMap.get(key);
                     if (!entry) {
@@ -691,7 +849,7 @@
                 places: Array.from(e.placesSet),
                 events: e.events
             }))
-            .sort((a, b) => b.eventCount - a.eventCount || b.placeCount - a.placeCount || b.dayCount - a.dayCount);
+            .sort((a, b) => b.eventCount - a.eventCount || b.placeCount - a.placeCount || b.dayCount - a.dayCount || a.key.localeCompare(b.key));
     }
 
     function formatDuration(sec) {
@@ -721,6 +879,8 @@
         summarizeHotspots,
         detectCooccurrences,
         summarizeCooccurPairs,
+        isSpatiallyMatched,
+        getRecordContentFingerprint,
         haversineMeters,
         formatDuration
     };

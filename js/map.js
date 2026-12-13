@@ -130,8 +130,10 @@
         const markerLayer = L.layerGroup().addTo(map);
         const highlightLayer = L.layerGroup().addTo(map);
 
+        const initialBasemap = cb.initialBasemap || 'paper';
+        const initialSoftTiles = cb.softTiles !== undefined ? Boolean(cb.softTiles) : true;
         let currentTileLayer = null;
-        let currentBasemap = 'nlsc';
+        let currentBasemap = initialBasemap;
         let tileSuccessCount = 0;
         let tileErrorCount = 0;
         let lastBounds = null;
@@ -144,7 +146,7 @@
         }
 
         function setBasemap(mode) {
-            currentBasemap = mode || 'nlsc';
+            currentBasemap = mode || 'paper';
             tileSuccessCount = 0;
             tileErrorCount = 0;
 
@@ -184,7 +186,7 @@
                     }
                 }
                 tileErrorCount++;
-                if (tileSuccessCount === 0 && tileErrorCount >= 6) {
+                if (tileSuccessCount === 0 && tileErrorCount >= 4) {
                     setBasemap('paper');
                     if (typeof cb.onTilesOffline === 'function') cb.onTilesOffline();
                 }
@@ -390,7 +392,7 @@
                         <span style="font-size:11.5px;color:#5C564D;font-weight:600;">
                             共 ${spot.plateEntries.length} 車・${spot.records.length} 次
                         </span>
-                        <a class="popup-gmap" href="${escapeHtml(gmapUrl)}" target="_blank" rel="noopener noreferrer">
+                        <a class="popup-gmap" href="${escapeHtml(gmapUrl)}" target="_blank" rel="noopener noreferrer" title="於新分頁開啟外部 Google 地圖（會帶入此點經緯度座標）">
                             Google 地圖 ↗
                         </a>
                     </div>
@@ -460,8 +462,19 @@
 
             const allSpotKeys = [];
             for (const spot of spotMap.values()) {
-                spot.lat = spot.latSum / spot.records.length;
-                spot.lng = spot.lngSum / spot.records.length;
+                const avgLat = spot.latSum / spot.records.length;
+                const avgLng = spot.lngSum / spot.records.length;
+                let rep = spot.records[0];
+                let bestD2 = Infinity;
+                for (const r of spot.records) {
+                    const d2 = (r.lat - avgLat) * (r.lat - avgLat) + (r.lng - avgLng) * (r.lng - avgLng);
+                    if (d2 < bestD2) {
+                        bestD2 = d2;
+                        rep = r;
+                    }
+                }
+                spot.lat = rep.lat;
+                spot.lng = rep.lng;
                 spot.records.sort((a, b) => a.timestamp - b.timestamp);
                 spot.plateEntries = Array.from(spot.plateCounts.entries())
                     .sort((a, b) => b[1] - a[1])
@@ -727,8 +740,8 @@
             }, 260);
         }
 
-        setBasemap('nlsc');
-        setSoftTiles(true);
+        setBasemap(initialBasemap);
+        setSoftTiles(initialSoftTiles);
 
         return {
             map,

@@ -24,8 +24,8 @@
                 </svg>
             </div>
             <h1>車行軌跡手帳</h1>
-            <span class="offline-inline" title="所有 Excel 解析與過濾運算皆於本機瀏覽器執行，資料不離機">
-                <span class="dot-live"></span>本機離線
+            <span class="offline-inline" title="報表解析與分析 100% 於本機瀏覽器運算，預設離線紙面底圖（零外連）；僅於主動切換網路底圖或點擊 Google 地圖連結時對外連線">
+                <span class="dot-live"></span>本機運算
             </span>
         </div>
 
@@ -258,10 +258,11 @@
                                 <div class="layer-select-row">
                                     <label for="basemapSelect">底圖來源</label>
                                     <select id="basemapSelect" class="map-select" aria-label="地圖底圖樣式">
-                                        <option value="nlsc">國土測繪中文圖</option>
-                                        <option value="osm">OSM 街道圖</option>
-                                        <option value="paper">離線紙面座標模式</option>
+                                        <option value="paper" selected>離線紙面座標模式（預設・零外連）</option>
+                                        <option value="nlsc">國土測繪中文圖（需外連圖磚）</option>
+                                        <option value="osm">OSM 街道圖（需外連圖磚）</option>
                                     </select>
+                                    <div class="layer-privacy-note">切換網路底圖會依地圖視窗請求外部圖磚索引，不會上傳報表。</div>
                                 </div>
                             </div>
                         </div>

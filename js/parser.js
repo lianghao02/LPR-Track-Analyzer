@@ -51,7 +51,17 @@
         const adYear = year <= 250 ? year + 1911 : year;
         const rocYear = adYear - 1911;
         const dt = new Date(adYear, month - 1, day, hour, minute, second);
-        if (Number.isNaN(dt.getTime())) return null;
+        if (
+            Number.isNaN(dt.getTime()) ||
+            dt.getFullYear() !== adYear ||
+            dt.getMonth() !== month - 1 ||
+            dt.getDate() !== day ||
+            dt.getHours() !== hour ||
+            dt.getMinutes() !== minute ||
+            dt.getSeconds() !== second
+        ) {
+            return null;
+        }
 
         const isoDate = `${adYear}-${pad2(month)}-${pad2(day)}`;
         const rocDate = `${rocYear}/${pad2(month)}/${pad2(day)}`;
@@ -155,17 +165,54 @@
         return String(cell || '').trim().toLowerCase().replace(/\s+/g, '');
     }
 
+    function escapeRegExp(str) {
+        return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
+    function matchesHeaderAlias(normalizedCol, rawLowerCol, alias, allowSubstring) {
+        if (normalizedCol === alias) return true;
+        if (!allowSubstring) return false;
+        // 純英數短別名（如 lat/lng/lon/no/id）僅接受詞邊界比對，避免 plate 誤命中 lat
+        if (/^[a-z0-9]{1,3}$/.test(alias)) {
+            const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(alias)}(?:[^a-z0-9]|$)`);
+            return re.test(rawLowerCol);
+        }
+        return normalizedCol.includes(alias);
+    }
+
     function detectColumns(headerRow) {
         const map = { index: -1, plate: -1, time: -1, source: -1, remark: -1, coord: -1, lat: -1, lng: -1 };
         const normalized = headerRow.map(normalizeHeader);
+        const rawLower = headerRow.map((cell) => String(cell || '').trim().toLowerCase());
+        const usedCols = new Set();
+        const keys = Object.keys(HEADER_ALIASES);
 
-        Object.keys(HEADER_ALIASES).forEach((key) => {
+        // 第一階段：精確名稱比對優先，避免短別名搶佔其他欄位
+        keys.forEach((key) => {
             const aliases = HEADER_ALIASES[key];
             for (let i = 0; i < normalized.length; i++) {
+                if (usedCols.has(i)) continue;
                 const col = normalized[i];
                 if (!col) continue;
-                if (aliases.some((alias) => col === alias || col.includes(alias))) {
+                if (aliases.some((alias) => matchesHeaderAlias(col, rawLower[i], alias, false))) {
                     map[key] = i;
+                    usedCols.add(i);
+                    break;
+                }
+            }
+        });
+
+        // 第二階段：僅針對尚未匹配之欄位執行受控子字串／詞邊界比對
+        keys.forEach((key) => {
+            if (map[key] !== -1) return;
+            const aliases = HEADER_ALIASES[key];
+            for (let i = 0; i < normalized.length; i++) {
+                if (usedCols.has(i)) continue;
+                const col = normalized[i];
+                if (!col) continue;
+                if (aliases.some((alias) => matchesHeaderAlias(col, rawLower[i], alias, true))) {
+                    map[key] = i;
+                    usedCols.add(i);
                     break;
                 }
             }
@@ -231,7 +278,7 @@
     /**
      * 將二維陣列轉成正規化車行紀錄
      */
-    function parseRows(rows, fileName) {
+    function parseRows(rows, fileName, sheetName) {
         if (!Array.isArray(rows) || rows.length === 0) {
             return { records: [], skipped: 0 };
         }
@@ -245,6 +292,9 @@
 
         const { hasHeader, map } = detectColumns(rows[startIdx]);
         const dataStart = hasHeader ? startIdx + 1 : startIdx;
+        const cleanFileName = String(fileName || '');
+        const cleanSheetName = String(sheetName || '');
+        const idPrefix = cleanSheetName ? `${cleanFileName || 'file'}:${cleanSheetName}` : (cleanFileName || 'file');
 
         const records = [];
         let skipped = 0;
@@ -253,7 +303,8 @@
             const row = rows[r];
             if (!row || row.every((c) => String(c || '').trim() === '')) continue;
 
-            const rawPlate = String(row[map.plate] ?? '').trim().toUpperCase();
+            // 保留原始車號字串供比對與追溯，另存正規化車號供歸併與搜尋
+            const rawPlate = String(row[map.plate] ?? '').trim();
             const plate = normalizePlate(rawPlate);
             const parsedTime = parseDateTime(row[map.time]);
             if (!plate || !parsedTime) {
@@ -267,10 +318,11 @@
             const latRaw = map.lat >= 0 ? row[map.lat] : undefined;
             const lngRaw = map.lng >= 0 ? row[map.lng] : undefined;
             const coords = parseCoords(coordRaw, latRaw, lngRaw);
+            const sourceRow = r + 1;
 
             records.push({
-                id: `${fileName || 'file'}#${r + 1}`,
-                seq: map.index >= 0 ? String(row[map.index] ?? '').trim() : String(r + 1),
+                id: `${idPrefix}#${sourceRow}`,
+                seq: map.index >= 0 ? String(row[map.index] ?? '').trim() : String(sourceRow),
                 plate,
                 rawPlate,
                 timestamp: parsedTime.timestamp,
@@ -291,36 +343,147 @@
                 placeKey: '',
                 lat: coords ? coords.lat : null,
                 lng: coords ? coords.lng : null,
-                fileName: fileName || ''
+                fileName: cleanFileName,
+                sheetName: cleanSheetName,
+                sourceRow
             });
         }
 
         return { records, skipped };
     }
 
+    const SAME_REMARK_CLUSTER_METERS = 100;
+
+    function pickRepresentativeCoord(points) {
+        if (!points || points.length === 0) return null;
+        if (points.length === 1) return { lat: points[0].lat, lng: points[0].lng };
+        let latSum = 0;
+        let lngSum = 0;
+        for (const p of points) {
+            latSum += p.lat;
+            lngSum += p.lng;
+        }
+        const cLat = latSum / points.length;
+        const cLng = lngSum / points.length;
+        let best = points[0];
+        let bestDist = Infinity;
+        for (const p of points) {
+            const d = haversineMeters(p.lat, p.lng, cLat, cLng);
+            if (d < bestDist || (d === bestDist && (p.lat < best.lat || (p.lat === best.lat && p.lng < best.lng)))) {
+                bestDist = d;
+                best = p;
+            }
+        }
+        return { lat: best.lat, lng: best.lng };
+    }
+
     /**
-     * 為所有紀錄建立穩定的處所群組鍵，並對空白備註依經緯度自動歸群或匹配鄰近已知路口
+     * 為所有紀錄建立穩定的處所群組鍵：
+     * - 同名備註但座標相距超過 100 公尺時依空間拆群，避免同名遠點誤合併並算出未出現的中間座標
+     * - 無備註有座標點保留 35 公尺補名顯示，但維持獨立座標鍵（補名不代表同點）
+     * - 無備註且無座標點標記為 U:unknown（不作為同點去重或共現依據）
      */
     function enrichMissingRemarks(records) {
         const knownPoints = [];
         const seenKnown = new Set();
+        const namedGroups = new Map();
 
         for (const rec of records) {
-            if (rec.hasOriginalRemark && rec.lat !== null && rec.lng !== null) {
-                const key = `${rec.rawRemark}|${rec.lat.toFixed(4)},${rec.lng.toFixed(4)}`;
-                if (!seenKnown.has(key)) {
-                    seenKnown.add(key);
-                    knownPoints.push({ name: rec.rawRemark, lat: rec.lat, lng: rec.lng });
+            if (rec.hasOriginalRemark) {
+                if (!namedGroups.has(rec.rawRemark)) namedGroups.set(rec.rawRemark, []);
+                namedGroups.get(rec.rawRemark).push(rec);
+
+                if (rec.lat !== null && rec.lng !== null) {
+                    const key = `${rec.rawRemark}|${rec.lat.toFixed(6)},${rec.lng.toFixed(6)}`;
+                    if (!seenKnown.has(key)) {
+                        seenKnown.add(key);
+                        knownPoints.push({ name: rec.rawRemark, lat: rec.lat, lng: rec.lng });
+                    }
                 }
             }
         }
 
+        // 先處理具名處所，對同名但座標相距超過 100m 的遠點依空間分群（完整連結，防止鏈式漂移）
+        for (const [remark, recs] of namedGroups.entries()) {
+            const withCoord = recs
+                .filter((r) => r.lat !== null && r.lng !== null)
+                .sort((a, b) => a.lat - b.lat || a.lng - b.lng);
+            const withoutCoord = recs.filter((r) => r.lat === null || r.lng === null);
+
+            if (withCoord.length === 0) {
+                for (const r of withoutCoord) {
+                    r.placeName = remark;
+                    r.placeKey = `N:${remark}`;
+                }
+                continue;
+            }
+
+            const clusters = [];
+            for (const r of withCoord) {
+                let targetCluster = null;
+                let bestMinDist = Infinity;
+                for (const cl of clusters) {
+                    let allWithin = true;
+                    let nearestInCl = Infinity;
+                    for (const pt of cl.uniquePts) {
+                        const d = haversineMeters(r.lat, r.lng, pt.lat, pt.lng);
+                        if (d > SAME_REMARK_CLUSTER_METERS) {
+                            allWithin = false;
+                            break;
+                        }
+                        if (d < nearestInCl) nearestInCl = d;
+                    }
+                    if (allWithin && nearestInCl < bestMinDist) {
+                        bestMinDist = nearestInCl;
+                        targetCluster = cl;
+                    }
+                }
+                if (targetCluster) {
+                    targetCluster.records.push(r);
+                    const ptKey = `${r.lat.toFixed(6)},${r.lng.toFixed(6)}`;
+                    if (!targetCluster.seenPts.has(ptKey)) {
+                        targetCluster.seenPts.add(ptKey);
+                        targetCluster.uniquePts.push({ lat: r.lat, lng: r.lng });
+                    }
+                } else {
+                    const ptKey = `${r.lat.toFixed(6)},${r.lng.toFixed(6)}`;
+                    clusters.push({
+                        records: [r],
+                        seenPts: new Set([ptKey]),
+                        uniquePts: [{ lat: r.lat, lng: r.lng }]
+                    });
+                }
+            }
+
+            if (clusters.length === 1) {
+                for (const r of recs) {
+                    r.placeName = remark;
+                    r.placeKey = `N:${remark}`;
+                }
+            } else {
+                for (const cl of clusters) {
+                    const rep = pickRepresentativeCoord(cl.records);
+                    const coordTag = `${rep.lat.toFixed(4)}, ${rep.lng.toFixed(4)}`;
+                    const coordKey = `${rep.lat.toFixed(4)},${rep.lng.toFixed(4)}`;
+                    for (const r of cl.records) {
+                        r.placeName = `${remark} (${coordTag})`;
+                        r.placeKey = `N:${remark}@${coordKey}`;
+                    }
+                }
+                for (const r of withoutCoord) {
+                    r.placeName = `${remark}（無座標）`;
+                    r.placeKey = `N:${remark}@nocoord`;
+                }
+            }
+        }
+
+        // 處理無原始備註之紀錄
         for (const rec of records) {
-            if (rec.hasOriginalRemark) {
-                rec.placeName = rec.rawRemark;
-                rec.placeKey = `N:${rec.rawRemark}`;
-            } else if (rec.lat !== null && rec.lng !== null) {
-                // 若 35 公尺內剛好有已知處所，標記為鄰近該處所；否則依座標 4 位小數歸群
+            if (rec.hasOriginalRemark) continue;
+            if (rec.lat !== null && rec.lng !== null) {
+                const latKey = rec.lat.toFixed(4);
+                const lngKey = rec.lng.toFixed(4);
+                // 若 35 公尺內有已知處所則保留補名提示，但維持獨立座標鍵（補名不代表同點）
                 let nearest = null;
                 let minDist = 35;
                 for (const kp of knownPoints) {
@@ -333,10 +496,8 @@
                 }
                 if (nearest) {
                     rec.placeName = `${nearest.name}（無備註鄰近點）`;
-                    rec.placeKey = `N:${nearest.name}`;
+                    rec.placeKey = `C:${latKey},${lngKey}`;
                 } else {
-                    const latKey = rec.lat.toFixed(4);
-                    const lngKey = rec.lng.toFixed(4);
                     rec.placeName = `未標記處所 (${latKey}, ${lngKey})`;
                     rec.placeKey = `C:${latKey},${lngKey}`;
                 }
@@ -378,7 +539,7 @@
         if (lower.endsWith('.csv')) {
             const text = decodeCsvBuffer(buffer);
             const rows = parseCsvText(text);
-            return parseRows(rows, name);
+            return parseRows(rows, name, '');
         }
 
         if (!XLSX) {
@@ -393,7 +554,7 @@
             const ws = wb.Sheets[sheetName];
             if (!ws) continue;
             const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
-            const res = parseRows(rows, wb.SheetNames.length > 1 ? `${name}:${sheetName}` : name);
+            const res = parseRows(rows, name, sheetName);
             allRecords.push(...res.records);
             totalSkipped += res.skipped;
         }

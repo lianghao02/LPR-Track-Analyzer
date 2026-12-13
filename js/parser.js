@@ -495,7 +495,7 @@
                     }
                 }
                 if (nearest) {
-                    rec.placeName = `${nearest.name}（無備註鄰近點）`;
+                    rec.placeName = `${nearest.name}（鄰近處所參考名稱）`;
                     rec.placeKey = `C:${latKey},${lngKey}`;
                 } else {
                     rec.placeName = `未標記處所 (${latKey}, ${lngKey})`;

@@ -343,7 +343,7 @@
     /**
      * 統一匯入與追加去重（順序無關、保留原車號與來源差異，並保留來源追溯）
      */
-    function mergeUniqueRecords(existingRecords, newRecords) {
+    function mergeUniqueRecords(existingRecords, newRecords, onDuplicate) {
         const existingList = Array.isArray(existingRecords) ? existingRecords : [];
         const newList = Array.isArray(newRecords) ? newRecords : [];
         const byFp = new Map();
@@ -359,6 +359,7 @@
                 });
                 return false;
             }
+            if (onDuplicate) onDuplicate(cur, r);
             const mergedRefs = mergeSourceRefs(cur.sourceRefs, incomingRefs);
             const preferred = compareRecordsStable(r, cur) < 0 ? r : cur;
             byFp.set(fp, {
@@ -380,7 +381,7 @@
         return { records: result, added, duplicatesSkipped, totalInput };
     }
 
-    function deduplicateRecords(records, dedupSeconds) {
+    function deduplicateRecords(records, dedupSeconds, onDuplicate) {
         if (!dedupSeconds || dedupSeconds <= 0 || records.length <= 1) {
             return { records: records.slice(), removed: 0, nameOnlyRemoved: 0 };
         }
@@ -393,7 +394,7 @@
 
         for (const rec of sorted) {
             const prevList = lastByPlate.get(rec.plate);
-            let isDup = false;
+            let duplicateOf = null;
             let matchedByNameOnly = false;
             if (prevList && hasKnownLocation(rec)) {
                 for (let i = prevList.length - 1; i >= 0; i--) {
@@ -408,18 +409,19 @@
                             Math.abs(rec.lng - prev.lng) < 0.0006 &&
                             haversineMeters(rec.lat, rec.lng, prev.lat, prev.lng) <= DEDUP_DISTANCE_METERS
                         ) {
-                            isDup = true;
+                            duplicateOf = prev;
                             break;
                         }
                     } else if (rec.hasOriginalRemark && prev.hasOriginalRemark && rec.rawRemark === prev.rawRemark) {
                         // 僅單邊或雙邊缺座標但皆具同名原始備註：依名稱去重並記錄依據
-                        isDup = true;
+                        duplicateOf = prev;
                         matchedByNameOnly = true;
                         break;
                     }
                 }
             }
-            if (isDup) {
+            if (duplicateOf) {
+                if (onDuplicate) onDuplicate(duplicateOf, rec, matchedByNameOnly);
                 removed++;
                 if (matchedByNameOnly) nameOnlyRemoved++;
             } else {
@@ -472,7 +474,7 @@
         }
 
         const dedupSec = opts.enableDedup ? Math.max(0, Number(opts.dedupSeconds) || 0) : 0;
-        return deduplicateRecords(matched, dedupSec);
+        return deduplicateRecords(matched, dedupSec, opts.onDuplicate);
     }
 
     function computeHourlyDistribution(records) {

@@ -8,15 +8,20 @@
     const PREF_KEY = 'lpr_notebook_prefs_v1';
     const RECORDS_PAGE_SIZE = 200;
 
+    const Report = window.LPRReport;
+    const ALL_DAY = '00:00,23:59';
     const state = {
+        defaultTime: ALL_DAY,
+        importMerges: [],
+        burstMerges: [],
         fileNames: [],
         allRecords: [],
         colorMap: new Map(),
         isImporting: false,
 
         // 步驟 1：時段條件（24H 起訖 OR 自選任意多小時）
-        startTime: '22:00',
-        endTime: '03:00',
+        startTime: '00:00',
+        endTime: '23:59',
         selectedHours: new Set(),
         hourMultiMode: false,
 
@@ -224,6 +229,10 @@
             const raw = localStorage.getItem(PREF_KEY);
             if (!raw) return;
             const p = JSON.parse(raw);
+            if (typeof p.defaultTime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d,(?:[01]\d|2[0-3]):[0-5]\d$/.test(p.defaultTime)) {
+                state.defaultTime = p.defaultTime;
+                [state.startTime, state.endTime] = p.defaultTime.split(',');
+            }
             if (typeof p.enableDedup === 'boolean') state.enableDedup = p.enableDedup;
             if (Number.isFinite(p.dedupSeconds)) state.dedupSeconds = Math.max(0, Math.min(600, p.dedupSeconds));
             if (Number.isFinite(p.coTimeMin)) state.coTimeMin = Math.max(1, Math.min(120, p.coTimeMin));
@@ -241,6 +250,7 @@
     function savePreferences() {
         try {
             localStorage.setItem(PREF_KEY, JSON.stringify({
+                defaultTime: state.defaultTime,
                 enableDedup: state.enableDedup,
                 dedupSeconds: state.dedupSeconds,
                 coTimeMin: state.coTimeMin,
@@ -253,7 +263,8 @@
                 vehicleSort: state.vehicleSort,
                 hotspotSort: state.hotspotSort
             }));
-        } catch (_err) {}
+            return true;
+        } catch (_err) { return false; }
     }
 
     function applyPreferencesToDOM() {
@@ -278,7 +289,7 @@
             const v = pad2(h);
             return `<option value="${v}">${v}</option>`;
         }).join('');
-        const minValues = ['00', '10', '15', '20', '30', '40', '45', '50', '59'];
+        const minValues = Array.from({ length: 60 }, (_, i) => pad2(i));
         const minOpts = minValues.map((m) => `<option value="${m}">${m}</option>`).join('');
 
         els.startHour.innerHTML = hourOpts;
@@ -293,25 +304,139 @@
         const [eh, em] = state.endTime.split(':');
         els.startHour.value = sh;
         els.endHour.value = eh;
-        ensureOption(els.startMin, sm);
-        ensureOption(els.endMin, em);
         els.startMin.value = sm;
         els.endMin.value = em;
     }
 
-    function ensureOption(selectEl, val) {
-        if (!Array.from(selectEl.options).some((o) => o.value === val)) {
-            const opt = document.createElement('option');
-            opt.value = val;
-            opt.textContent = val;
-            selectEl.appendChild(opt);
-        }
+    function setTimeRange(range) {
+        state.selectedHours.clear();
+        state.hourMultiMode = false;
+        els.btnHourMultiToggle.setAttribute('aria-pressed', 'false');
+        els.chartHoverInfo.textContent = '右拖同日・左拉跨夜';
+        [state.startTime, state.endTime] = range.split(',');
+        syncTimeSelectsFromState();
     }
 
+    function clearScope(range) {
+        clearTimeout(kwTimer);
+        kwTimer = null;
+        state.keyword = '';
+        els.keywordInput.value = '';
+        els.btnClearKeyword.classList.add('hidden');
+        hidePlateSuggest();
+        state.selectedDays.clear();
+        state.excludedPlates.clear();
+        state.selectedPlates.clear();
+        setTimeRange(range);
+    }
+
+    $('btnResetScope').addEventListener('click', () => {
+        clearScope(ALL_DAY);
+        state.enableDedup = false;
+        state.dedupSeconds = 15;
+        state.coTimeMin = 10;
+        state.coDistMeter = 100;
+        state.coMinCars = 2;
+        applyPreferencesToDOM();
+        recomputeAndRender({ autoFitMap: true });
+        showToast('已恢復全天、全部車號並關閉連拍去重，匯入時合併的重複列可在資料核對查看');
+    });
+
+    $('btnSaveTime').addEventListener('click', () => {
+        if (state.selectedHours.size) return;
+        state.defaultTime = state.startTime + ',' + state.endTime;
+        updateTimeBadges();
+        showToast(savePreferences() ? '已記住新匯入報表的預設時段' : '無法寫入偏好，僅本次開啟有效');
+    });
+
+    function renderMapMode() {
+        const mode = state.basemap === 'paper' ? '離線座標 · 無道路底圖' : '網路底圖 · ' + (state.basemap === 'osm' ? 'OSM' : '國土測繪');
+        $('mapMode').textContent = mode + (state.showTrack && state.selectedPlates.size ? ' ｜ 連線僅示意，非實際行駛路線' : '');
+    }
+
+    function renderOverview() {
+        const box = $('importOverview');
+        const show = state.allRecords.length && !state.selectedPlates.size;
+        box.classList.toggle('hidden', !show);
+        if (!show) return;
+        const { totalRead, skipped, importDuplicates } = state.importStats;
+        const records = state.allRecords;
+        const dates = records[0].rocDate + ' – ' + records[records.length - 1].rocDate;
+        const valid = records.filter(r => r.lat !== null).length;
+        const stats = [['讀入列數', totalRead], ['無效列', skipped], ['完全重複', importDuplicates], ['分析用', records.length]];
+        $('overviewStats').innerHTML = '<p>' + state.fileNames.length + ' 份　' + escapeHtml(dates) +
+            '　有效座標 ' + (100 * valid / records.length).toFixed(1) + '%</p><dl>' +
+            stats.map(([label, n]) => '<div><dt>' + label + '</dt><dd>' + n.toLocaleString() + '</dd></div>').join('') + '</dl>';
+        $('overviewScope').textContent = state.filteredRecords.length
+            ? '目前符合 ' + state.filteredRecords.length.toLocaleString() + ' 筆，請從清單選車查看點位。'
+            : '目前條件沒有結果。請調整搜尋、日期或時段，或按「重設條件」。';
+    }
+
+    function sourceLabel(rec) {
+        return [rec.fileName, rec.sheetName, '第 ' + rec.sourceRow + ' 列'].filter(Boolean).join(' · ');
+    }
+
+    function appendMergeLog(container, label, merges) {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = label + '（' + merges.length.toLocaleString() + ' 筆）';
+        details.append(summary);
+        const more = document.createElement('button');
+        more.className = 'btn-link';
+        more.textContent = '顯示更多';
+        more.classList.add('hidden');
+        details.append(more);
+        let index = 0;
+        function next() {
+            const limit = Math.min(index + 50, merges.length);
+            for (; index < limit; index++) {
+                const { kept, duplicate, byName } = merges[index];
+                const reason = byName === undefined ? '原車號、時間、來源、備註及座標相同'
+                    : (duplicate.timestamp - kept.timestamp) / 1000 + ' 秒內，' +
+                        (byName ? '缺座標，依同名原始備註' : '相距 ' +
+                        Analyzer.haversineMeters(kept.lat, kept.lng, duplicate.lat, duplicate.lng).toFixed(1) + ' 公尺');
+                const row = document.createElement('p');
+                row.textContent = duplicate.rawPlate + ' · ' + duplicate.rocDateTime + ' ／ ' + reason +
+                    '\n比對列　' + (byName === undefined ? kept : sourceLabel(kept)) + '\n重複列　' + sourceLabel(duplicate);
+                details.insertBefore(row, more);
+            }
+            more.classList.toggle('hidden', index >= merges.length);
+        }
+        details.addEventListener('toggle', () => { if (details.open && !index) next(); });
+        more.addEventListener('click', next);
+        if (merges.length) container.append(details);
+    }
+
+    function openAudit() {
+        flushPendingKeywordFilter();
+        const body = $('auditContent');
+        body.replaceChildren();
+        const { totalRead, skipped, importDuplicates } = state.importStats;
+        const total = state.allRecords.length;
+        const count = state.filteredRecords.length;
+        const n = value => value.toLocaleString();
+        const overview = document.createElement('div');
+        overview.className = 'audit-equations';
+        overview.textContent = '讀入 ' + n(totalRead) + ' − 無效 ' + n(skipped) + ' − 重複 ' + n(importDuplicates) + ' ＝ 分析用 ' + n(total) +
+            '\n符合條件 ' + n(count + state.dedupRemoved) + ' − 連拍 ' + n(state.dedupRemoved) + ' ＝ 明細 ' + n(count);
+        body.append(overview);
+        appendMergeLog(body, '匯入完全重複 · 所有檔案', state.importMerges);
+        appendMergeLog(body, '連拍去重 · 目前條件', state.burstMerges);
+        const table = document.createElement('table');
+        for (const [group, key, value] of Report.auditRows(state)) {
+            const row = table.insertRow();
+            for (const text of [group, key, value]) row.insertCell().textContent = text;
+        }
+        body.append(table);
+        $('auditDrawer').showModal();
+        body.scrollTop = 0;
+    }
+    $('btnAudit').addEventListener('click', openAudit);
+    $('btnOverviewAudit').addEventListener('click', openAudit);
+    $('auditDrawer').addEventListener('close', () => $('auditContent').replaceChildren());
+
     function readTimeFromSelects() {
-        state.selectedHours.clear();
-        state.startTime = `${els.startHour.value}:${els.startMin.value}`;
-        state.endTime = `${els.endHour.value}:${els.endMin.value}`;
+        setTimeRange(`${els.startHour.value}:${els.startMin.value},${els.endHour.value}:${els.endMin.value}`);
     }
 
     function getActiveHoursSet() {
@@ -335,6 +460,7 @@
             state.basemap = 'paper';
             els.basemapSelect.value = 'paper';
             els.offlineBanner.classList.remove('hidden');
+            renderMapMode();
         },
         onTilesOnline() {
             els.offlineBanner.classList.add('hidden');
@@ -410,21 +536,22 @@
             let toastMsg = '';
             const rawReadInBatch = incoming.length + totalSkipped;
             const skipMsg = totalSkipped > 0 ? `，無效 ${totalSkipped} 列` : '';
+            const merges = [];
+            const merged = Analyzer.mergeUniqueRecords(isAppend ? state.allRecords : [], incoming, (kept, duplicate) => {
+                // 僅保留比對所需的來源，不將累積中的來源陣列逐次複製到紀錄。
+                merges.push({ kept: sourceLabel(kept), duplicate });
+            });
+            Parser.enrichMissingRemarks(merged.records);
+            state.allRecords = merged.records;
+            state.importMerges = isAppend ? state.importMerges.concat(merges) : merges;
             if (isAppend) {
-                const merged = Analyzer.mergeUniqueRecords(state.allRecords, incoming);
-                Parser.enrichMissingRemarks(merged.records);
-                state.allRecords = merged.records;
                 state.importStats.totalRead += rawReadInBatch;
                 state.importStats.skipped += totalSkipped;
                 state.importStats.importDuplicates += merged.duplicatesSkipped;
-                for (const n of names) {
-                    if (!state.fileNames.includes(n)) state.fileNames.push(n);
-                }
+                state.fileNames.push(...names);
                 const dupMsg = merged.duplicatesSkipped > 0 ? `，略過 ${merged.duplicatesSkipped} 筆完全重複` : '';
                 toastMsg = `已追加 ${merged.added.toLocaleString()} 筆新紀錄${dupMsg}${skipMsg}`;
             } else {
-                const merged = Analyzer.mergeUniqueRecords([], incoming);
-                Parser.enrichMissingRemarks(merged.records);
                 state.fileNames = names;
                 state.allRecords = merged.records;
                 state.importStats = {
@@ -432,9 +559,7 @@
                     skipped: totalSkipped,
                     importDuplicates: merged.duplicatesSkipped
                 };
-                state.excludedPlates.clear();
-                state.selectedPlates.clear();
-                state.selectedDays.clear();
+                clearScope(state.defaultTime);
                 const dupMsg = merged.duplicatesSkipped > 0 ? `，略過 ${merged.duplicatesSkipped} 筆完全重複` : '';
                 toastMsg = `已匯入 ${names.length} 份報表，分析用 ${merged.records.length.toLocaleString()} 筆${dupMsg}${skipMsg}`;
             }
@@ -442,6 +567,7 @@
             state.colorMap = Analyzer.assignPlateColors(state.allRecords);
             state.recordsLimit = RECORDS_PAGE_SIZE;
 
+            $('btnAudit').classList.remove('hidden');
             els.emptyStage.classList.add('hidden');
             els.btnExport.disabled = false;
             els.btnAppendLabel.classList.remove('hidden');
@@ -520,7 +646,11 @@
         state.lastScopeOpts = scopeOpts;
 
         // Step 2：套用日期過濾取得選定範圍最終紀錄（供處所／共現／明細／地圖／匯出使用）
-        const filteredRes = Analyzer.filterRecords(state.allRecords, scopeOpts);
+        state.burstMerges = [];
+        const filteredRes = Analyzer.filterRecords(state.allRecords, {
+            ...scopeOpts,
+            onDuplicate: (kept, duplicate, byName) => state.burstMerges.push({ kept, duplicate, byName })
+        });
         state.filteredRecords = filteredRes.records;
         state.dedupRemoved = filteredRes.removed;
         state.dedupNameOnlyRemoved = filteredRes.nameOnlyRemoved || 0;
@@ -601,9 +731,13 @@
             els.customHoursBadge.classList.add('hidden');
         }
 
+        $('defaultTimeLabel').textContent = '匯入預設 ' + state.defaultTime.replace(',', '–');
+        $('btnSaveTime').disabled = hasCustom;
+        $('btnSaveTime').title = hasCustom ? '請先切回連續時段' : '僅記住開始與結束時間';
         const currentKey = hasCustom ? '' : `${state.startTime},${state.endTime}`;
         document.querySelectorAll('.chip[data-preset]').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.preset === currentKey);
+            btn.setAttribute('aria-pressed', String(btn.dataset.preset === currentKey));
         });
         renderFilterSummaryBar();
     }
@@ -614,7 +748,7 @@
         const timePart =
             state.selectedHours.size > 0
                 ? `自選 ${state.selectedHours.size} 時段`
-                : `${state.startTime}–${state.endTime}${isOvernight ? '（跨午夜）' : ''}`;
+                : `${state.startTime}–${state.endTime}${isOvernight ? ' 跨夜' : ''}`;
 
         let dayPart = '全部';
         if (state.selectedDays.size === 1) {
@@ -628,7 +762,7 @@
         }
 
         const dedupActive = state.enableDedup && state.dedupRemoved > 0;
-        const dedupPart = dedupActive ? `｜去重 ${state.dedupRemoved.toLocaleString()}` : '';
+        const dedupPart = state.enableDedup && state.dedupSeconds ? '｜去重 ' + state.dedupSeconds + ' 秒' : '｜未去重';
         const summary = `${timePart}｜${dayPart}`;
         if (els.leftFilterSummaryText) {
             els.leftFilterSummaryText.textContent = `${summary}${dedupPart}`;
@@ -644,7 +778,7 @@
     function renderHeaderStats() {
         const total = state.allRecords.length;
         const matched = state.filteredRecords.length;
-        const totalCars = state.vehicleSummaries.length;
+        const totalCars = state.scopedVehicleSummaries.length;
         const selectedCount = state.selectedPlates.size;
         const firstFile = state.fileNames[0] || '';
         const fileLabel =
@@ -681,6 +815,7 @@
             ${dedupBadgeHtml}
         `;
 
+        els.btnExport.title = matched ? '匯出 ' + totalCars + ' 車、' + matched.toLocaleString() + ' 筆明細與分析條件' : '沒有符合條件的資料';
         els.dedupSavedInfo.textContent = dedupActive
             ? `已合併 ${state.dedupRemoved.toLocaleString()} 筆`
             : '';
@@ -698,7 +833,7 @@
             return;
         }
         els.selectedPlatesBar.classList.remove('hidden');
-        els.selectedPlatesLabel.textContent = `已選 ${count} 車（處所／共現／明細／直方圖同步鎖定）`;
+        els.selectedPlatesLabel.textContent = `已選 ${count} 車 · 結果及匯出限已選車號`;
         els.selectedPlatesChips.innerHTML = Array.from(state.selectedPlates)
             .sort()
             .map((plate) => {
@@ -800,9 +935,13 @@
     }
 
     function renderHourlyChart() {
-        const stats = state.hourlyStats;
-        const maxCount = Math.max(1, ...stats.map((s) => s.count));
+        // 已選範圍用最終明細計數，其餘時段保留全天背景，避免把整小時計入部分分鐘。
+        const actual = Analyzer.computeHourlyDistribution(state.filteredRecords);
+        const startMin = Analyzer.parseHHMM(state.startTime);
+        const endMin = Analyzer.parseHHMM(state.endTime);
         const activeSet = getActiveHoursSet();
+        const stats = state.hourlyStats.map(s => activeSet.has(s.hour) ? actual[s.hour] : s);
+        const maxCount = Math.max(1, ...stats.map((s) => s.count));
 
         let peakCount = 0;
         for (const s of stats) {
@@ -812,12 +951,25 @@
         els.hourlyChart.innerHTML = stats.map((s) => {
             const pct = s.count === 0 ? 4 : Math.max(12, Math.round((s.count / maxCount) * 100));
             const inWin = activeSet.has(s.hour);
-            const isPeak = peakCount > 0 && s.count === peakCount;
-            const cls = ['hour-col', inWin ? 'in-window' : '', isPeak ? 'is-peak' : ''].filter(Boolean).join(' ');
+            const isPeak = inWin && peakCount > 0 && s.count === peakCount;
+            const start = s.hour * 60;
+            const minutes = [];
+            for (let m = 0; m < 60; m++) {
+                if (inWin && (state.selectedHours.size || Analyzer.isMinuteInWindow(start + m, startMin, endMin))) {
+                    minutes.push(m);
+                }
+            }
+            const partial = minutes.length > 0 && minutes.length < 60;
+            const selected = !inWin ? '未選' : partial ? '部分選取' : '已選';
+            const cls = ['hour-col', partial ? 'partial-hour' : '', inWin ? 'in-window' : '', isPeak ? 'is-peak' : ''].filter(Boolean).join(' ');
             const hh = pad2(s.hour);
+            const range = !partial ? hh + ':00–' + hh + ':59'
+                : minutes.length === 1 + minutes[minutes.length - 1] - minutes[0]
+                    ? hh + ':' + pad2(minutes[0]) + '–' + hh + ':' + pad2(minutes[minutes.length - 1])
+                    : state.startTime + '–' + hh + ':59、' + hh + ':00–' + state.endTime;
             const zeroCls = s.count === 0 ? ' is-zero' : '';
             return `
-                <div class="${cls}" data-hour="${s.hour}" data-count="${s.count}" data-cars="${s.vehicleCount}" title="${hh}:00–${hh}:59｜${s.count} 筆・${s.vehicleCount} 車">
+                <div class="${cls}" data-hour="${s.hour}" data-count="${s.count}" data-cars="${s.vehicleCount}" title="${selected} ${range}｜${s.count} 筆・${s.vehicleCount} 車">
                     <span class="hour-count${zeroCls}">${s.count}</span>
                     <div class="hour-bar-slot">
                         <div class="hour-bar" style="height:${pct}%"></div>
@@ -890,6 +1042,7 @@
     }
 
     function renderVehicleList() {
+        $('vehicleHint').textContent = state.selectedPlates.size >= 2 ? '點列標示・勾選增減' : '點車號單選・勾選框多選';
         els.btnSelectAllVehicles.textContent = state.keyword.trim() ? '加入已選' : '全選';
         if (state.vehicleSummaries.length === 0) {
             els.vehicleList.innerHTML = `<div class="list-empty">此時間與日期下無符合車輛。<br>可點上方「全部」日期或在柱狀圖拖曳選取其他時段。</div>`;
@@ -906,13 +1059,14 @@
                     <div class="vr-main">
                         <input type="checkbox" class="vr-check" ${selected ? 'checked' : ''} aria-label="多選 ${escapeHtml(v.plate)}">
                         <span class="vr-dot"></span>
-                        <span class="vr-plate">${escapeHtml(v.plate)}</span>
+                        <button type="button" class="vr-plate">${escapeHtml(v.plate)}</button>
+                        <button type="button" class="vr-only hidden">只看此車</button>
                         <span class="vr-stat"><strong>${v.count}</strong>次 · <strong>${v.days}</strong>${escapeHtml(v.dayUnit)}</span>
                         <button type="button" class="vr-exclude" data-exclude-plate="${escapeHtml(v.plate)}" title="暫時排除此車號">排除</button>
                     </div>
                     <div class="vr-sub">
                         <span class="vr-place" title="${escapeHtml(topPlace + extraCount)}">${escapeHtml(topPlace + extraCount)}</span>
-                        <span class="vr-peak">${pad2(v.peakHour)}時高峰</span>
+                        <span class="vr-peak">${pad2(v.peakHour)}時最多</span>
                     </div>
                 </article>
             `;
@@ -947,18 +1101,18 @@
         }).join('');
     }
 
-    /* ---------- 共現分頁頂部：伴隨車組排行 ---------- */
+    /* ---------- 共現分頁頂部：共現車組排行 ---------- */
     function renderCooccurPairs() {
         if (state.cooccurPairs.length === 0) {
             els.cooccurPairsBox.classList.add('hidden');
             return;
         }
-        // 優先顯示共現 >= 2 次的伴隨車組；若全部皆為 1 次則列出前 3 組供快速比對
+        // 優先顯示共現 >= 2 次的共現車組；若全部皆為 1 次則列出前 3 組供快速比對
         const repeated = state.cooccurPairs.filter((p) => p.eventCount >= 2);
         const list = repeated.length > 0 ? repeated.slice(0, 6) : state.cooccurPairs.slice(0, 3);
         const heading =
             repeated.length > 0
-                ? `重複伴隨車組排行（共 ${repeated.length} 組 ≥2次）`
+                ? `重複共現車組排行（共 ${repeated.length} 組 ≥2次）`
                 : '共現車組（點擊同圖比對）';
 
         els.cooccurPairsBox.classList.remove('hidden');
@@ -984,14 +1138,14 @@
         if (state.cooccurrences.length === 0) {
             if (state.selectedPlates.size === 1) {
                 const onlyPlate = Array.from(state.selectedPlates)[0];
-                els.cooccurList.innerHTML = `<div class="list-empty">目前已單選 <strong>${escapeHtml(onlyPlate)}</strong>（共現需至少 ${state.coMinCars} 台車）。<br>請多勾選其他車號進行共現比對，或點上方「清空（看全部）」檢視全體共現。</div>`;
+                els.cooccurList.innerHTML = `<div class="list-empty">目前已單選 <strong>${escapeHtml(onlyPlate)}</strong>（共現需至少 ${state.coMinCars} 台車）。<br>請多勾選其他車號進行共現比對，或點上方「清除已選」檢視全體共現。</div>`;
                 return;
             }
             if (state.selectedPlates.size >= 2) {
                 els.cooccurList.innerHTML = `<div class="list-empty">已選定的 ${state.selectedPlates.size} 台車在 ±${state.coTimeMin} 分鐘、≤${state.coDistMeter} 公尺條件下無彼此共現。<br>可放寬上方數值或調整時段／日期。</div>`;
                 return;
             }
-            els.cooccurList.innerHTML = `<div class="list-empty">在 ±${state.coTimeMin} 分鐘、≤${state.coDistMeter} 公尺條件下，無 ${state.coMinCars} 車以上同時出沒。<br>可放寬上方數值或點「全部」日期再觀察。</div>`;
+            els.cooccurList.innerHTML = `<div class="list-empty">在 ±${state.coTimeMin} 分鐘、≤${state.coDistMeter} 公尺條件下，無 ${state.coMinCars} 車以上符合共現條件。<br>可放寬上方數值或點「全部」日期再觀察。</div>`;
             return;
         }
 
@@ -1067,11 +1221,13 @@
         els.cooccurPairsBox.classList.add('hidden');
         els.vehicleList.innerHTML = `<div class="list-empty">請先匯入車牌辨識報表（.xlsx / .csv）。</div>`;
         els.hotspotList.innerHTML = `<div class="list-empty">請先匯入報表以分析聚集處所。</div>`;
-        els.cooccurList.innerHTML = `<div class="list-empty">請先匯入報表以偵測共現／同行車輛。</div>`;
+        els.cooccurList.innerHTML = `<div class="list-empty">請先匯入報表以偵測時空共現紀錄。</div>`;
         els.recordsList.innerHTML = `<div class="list-empty">尚無紀錄。</div>`;
     }
 
     function renderMapAndLegend(autoFit) {
+        renderMapMode();
+        renderOverview();
         const selectedRecords = state.selectedPlates.size > 0 ? state.filteredRecords : [];
         const cooccurPlaceKeys = new Set(state.cooccurrences.map((e) => e.placeKey));
 
@@ -1113,7 +1269,9 @@
             selectedCount === 1
                 ? `聚焦 ${Array.from(state.selectedPlates)[0]}`
                 : `多車比對 ${selectedCount} 台車`;
-        els.mapSummaryText.textContent = `${dayLabel}${modeText}｜${res.pointCount} 處點位・${res.recordCount} 筆${tripHint}`;
+        const missing = selectedRecords.length - res.recordCount;
+        const warning = missing ? '・另有 ' + missing + ' 筆無座標' : '';
+        els.mapSummaryText.textContent = `${dayLabel}${modeText}｜${res.pointCount} 處點位・${res.recordCount} 筆${tripHint}${warning}`;
 
         const countByPlate = new Map();
         for (const r of selectedRecords) {
@@ -1127,7 +1285,7 @@
         els.mapLegend.innerHTML = `
             <div class="legend-title">地圖顯示車號（${legendItems.length}）</div>
             ${legendItems.map((it) => `
-                <div class="legend-item">
+                <div class="legend-item" data-plate="${escapeHtml(it.plate)}">
                     <span class="legend-left">
                         <span class="legend-dot" style="background:${escapeHtml(it.color)}"></span>
                         ${escapeHtml(it.plate)}
@@ -1221,8 +1379,7 @@
         }
         const col = e.target.closest('.hour-col');
         if (!col) return;
-        const hh = pad2(col.dataset.hour);
-        els.chartHoverInfo.textContent = `${hh}:00–${hh}:59｜${col.dataset.count} 筆・${col.dataset.cars} 車`;
+        els.chartHoverInfo.textContent = col.title;
     });
 
     function finishChartDrag(e) {
@@ -1317,7 +1474,7 @@
     });
 
     /* ========================
-       匯出 5 工作表 Excel 報表
+       匯出 6 工作表 Excel 報表
        ======================== */
     function exportToExcel() {
         flushPendingKeywordFilter();
@@ -1327,16 +1484,13 @@
         }
         const XLSX = window.XLSX;
         const wb = XLSX.utils.book_new();
+        const now = new Date();
+        Report.appendAuditSheet(XLSX, wb, state, now);
         const scopeOpts = state.lastScopeOpts || state;
         const unit = Analyzer.isOvernightFilter(scopeOpts) ? '晚' : '天';
 
         // 五張工作表統一由最終 filteredRecords 衍生，確保車號／處所／共現／明細筆數與車號集合完全一致
-        const exportVehicles = Analyzer.summarizeByVehicle(
-            state.filteredRecords,
-            state.colorMap,
-            state.vehicleSort,
-            scopeOpts
-        );
+        const exportVehicles = state.scopedVehicleSummaries;
         const wsVehicles = XLSX.utils.json_to_sheet(
             exportVehicles.map((v, i) => ({
                 '排序': i + 1,
@@ -1369,17 +1523,17 @@
 
         const pairRows = state.cooccurPairs.map((p, i) => ({
             '排名': i + 1,
-            '伴隨車組': `${p.plates[0]} + ${p.plates[1]}`,
+            '共現車組': `${p.plates[0]} + ${p.plates[1]}`,
             '共現次數': p.eventCount,
             '跨處所數': p.placeCount,
             [`跨${p.dayUnit}數`]: p.dayCount,
             '共同出現處所': p.places.join('；')
         }));
         const wsPairs = XLSX.utils.json_to_sheet(
-            pairRows.length > 0 ? pairRows : [{ '說明': '無共現伴隨車組' }]
+            pairRows.length > 0 ? pairRows : [{ '說明': '無符合條件的車組' }]
         );
         wsPairs['!cols'] = [{ wch: 6 }, { wch: 22 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 54 }];
-        XLSX.utils.book_append_sheet(wb, wsPairs, '伴隨車組排行');
+        XLSX.utils.book_append_sheet(wb, wsPairs, '共現車組排行');
 
         const coRows = state.cooccurrences.map((e) => ({
             '事件編號': e.id,
@@ -1396,7 +1550,7 @@
             coRows.length > 0 ? coRows : [{ '說明': `在 ±${state.coTimeMin} 分鐘、${state.coDistMeter} 公尺條件下無共現事件` }]
         );
         wsCo['!cols'] = [{ wch: 10 }, { wch: 38 }, { wch: 20 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 26 }, { wch: 42 }, { wch: 24 }];
-        XLSX.utils.book_append_sheet(wb, wsCo, '共現同行事件');
+        XLSX.utils.book_append_sheet(wb, wsCo, '時空共現紀錄');
 
         const wsDetails = XLSX.utils.json_to_sheet(
             state.filteredRecords.map((r, i) => ({
@@ -1420,10 +1574,13 @@
                 ? `自選${state.selectedHours.size}時`
                 : `${state.startTime.replace(':', '')}-${state.endTime.replace(':', '')}`;
         const dayTag = state.selectedDays.size === 1 ? `_${Array.from(state.selectedDays)[0]}` : '';
-        const now = new Date();
         const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`;
-        XLSX.writeFile(wb, `車行軌跡分析_${timeTag}${dayTag}_${stamp}.xlsx`);
-        showToast('已匯出含 5 個分析工作表的 Excel 報表');
+        try {
+            Report.download(XLSX, wb, `車行軌跡分析_${timeTag}${dayTag}_${stamp}.xlsx`);
+            showToast('已產生 6 張工作表，含分析條件與資料核對');
+        } catch (_err) {
+            showToast('Excel 產生失敗，已保留分析條件與資料，請縮小範圍後重試');
+        }
     }
 
     /* ========================
@@ -1485,11 +1642,7 @@
 
     document.querySelectorAll('.chip[data-preset]').forEach((chip) => {
         chip.addEventListener('click', () => {
-            const [s, e] = chip.dataset.preset.split(',');
-            state.selectedHours.clear();
-            state.startTime = s;
-            state.endTime = e;
-            syncTimeSelectsFromState();
+            setTimeRange(chip.dataset.preset);
             recomputeAndRender({ autoFitMap: true });
         });
     });
@@ -1630,7 +1783,7 @@
         els.btnClearSelectedBar.addEventListener('click', () => {
             state.selectedPlates.clear();
             recomputeAndRender({ autoFitMap: false });
-            showToast('已清空選定車號，恢復檢視全部車輛');
+            showToast('已清除選取，其他篩選條件保留');
         });
     }
     els.chkDedup.addEventListener('change', () => {
@@ -1733,6 +1886,18 @@
             return;
         }
 
+        if (state.selectedPlates.size >= 2 && !e.target.closest('.vr-only')) {
+            if (!state.selectedPlates.has(plate)) showToast('此車尚未加入比對，勾選方框可加入');
+            for (const item of els.vehicleList.querySelectorAll('.vehicle-row')) {
+                item.classList.toggle('is-highlighted', item === row);
+                item.querySelector('.vr-only').classList.toggle('hidden', item !== row);
+            }
+            for (const item of els.mapLegend.querySelectorAll('.legend-item')) {
+                item.classList.toggle('is-highlighted', item.dataset.plate === plate);
+            }
+            mapCtrl.highlightPlate(state.selectedPlates.has(plate) ? plate : '');
+            return;
+        }
         state.selectedPlates.clear();
         state.selectedPlates.add(plate);
         recomputeAndRender({ autoFitMap: true });
@@ -1757,7 +1922,7 @@
         if (window.innerWidth < 768) toggleMobileMap(true);
     });
 
-    // 共現偵測參數與伴隨車組點擊
+    // 共現偵測參數與共現車組點擊
     [els.coTimeMin, els.coDistMeter, els.coMinCars].forEach((input) => {
         input.addEventListener('change', () => {
             state.coTimeMin = Math.max(1, parseInt(els.coTimeMin.value, 10) || 10);
@@ -1790,7 +1955,7 @@
         recomputeAndRender({ autoFitMap: false });
         mapCtrl.highlightPlaces(eventPlaceKeys);
         if (window.innerWidth < 768) toggleMobileMap(true);
-        showToast(`伴隨比對：${pairLabel}（${pairCount} 次共現）`);
+        showToast(`共現比對：${pairLabel}（${pairCount} 次共現）`);
     });
 
     els.cooccurList.addEventListener('click', (e) => {
@@ -1851,6 +2016,7 @@
         state.basemap = els.basemapSelect.value;
         savePreferences();
         mapCtrl.setBasemap(state.basemap);
+        renderMapMode();
         if (state.basemap !== 'paper') {
             els.offlineBanner.classList.add('hidden');
             showToast('已啟用網路底圖（僅依視窗請求圖磚索引，報表資料不離機）');
@@ -1861,6 +2027,7 @@
         els.basemapSelect.value = 'nlsc';
         els.offlineBanner.classList.add('hidden');
         mapCtrl.setBasemap('nlsc');
+        renderMapMode();
     });
     els.btnFitBounds.addEventListener('click', () => mapCtrl.fitBounds());
 
@@ -1951,6 +2118,7 @@
 
     // 啟動初始化
     initTimeSelects();
+    renderMapMode();
     updateTimeBadges();
     renderFilterSummaryBar();
     renderEmptyLists();

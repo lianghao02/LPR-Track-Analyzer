@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="description" content="車牌辨識紀錄離線分析手帳：跨夜時段過濾、車號彙總、聚集處所排行、共現同行偵測與互動地圖。">
+    <meta name="description" content="車牌辨識紀錄離線分析手帳：跨夜時段過濾、車號彙總、聚集處所排行、時空共現整理與互動地圖。">
     <meta name="author" content="LiangHao">
-    <title>車行軌跡手帳 | LPR 聚集時間與處所分析</title>
+    <title>車行軌跡手帳 v1.1.0 | LPR 聚集時間與處所分析</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2218%22 fill=%22%23FAF7F0%22 stroke=%22%232B4C6F%22 stroke-width=%226%22/><text x=%2250%22 y=%2268%22 text-anchor=%22middle%22 font-size=%2252%22>📓</text></svg>">
 
     <!-- 100% 本機靜態資源，不連外部 CDN -->
@@ -45,7 +45,8 @@
             </label>
             <input type="file" id="appendFileInput" accept=".xlsx,.xls,.csv" multiple hidden>
 
-            <button type="button" class="btn btn-sage" id="btnExport" disabled title="匯出目前篩選結果（含車號彙總、聚集處所、伴隨車組、共現事件、篩選明細）">
+            <button type="button" class="btn btn-ghost hidden" id="btnAudit">資料核對</button>
+            <button type="button" class="btn btn-sage" id="btnExport" disabled title="匯出目前篩選結果（含分析條件與資料核對、車號彙總、聚集處所、共現車組、時空共現紀錄、篩選明細）">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 <span>匯出 Excel</span>
             </button>
@@ -95,14 +96,20 @@
                 </div>
 
                 <!-- 同步顯示底部時間軸條件，點擊可快速展開／焦點底部時間軸 -->
-                <button type="button" class="active-filter-bar" id="leftFilterSummary" title="點擊展開或聚焦下方時段與日期列">
-                    <span class="afb-label">篩選</span>
-                    <span class="afb-text" id="leftFilterSummaryText">22:00–03:00（跨午夜）｜全部</span>
-                    <span class="afb-action" id="leftFilterSummaryAction">調整 ▾</span>
-                </button>
+                <div class="scope-row">
+                    <button type="button" class="active-filter-bar" id="leftFilterSummary" title="展開或收合時段與日期列">
+                        <span class="afb-text" id="leftFilterSummaryText">00:00–23:59｜全部</span>
+                        <span class="afb-action" id="leftFilterSummaryAction">收合 ▾</span>
+                    </button>
+                    <button class="scope-reset" type="button" id="btnResetScope" title="保留報表，恢復全天、全部日期與車號，清除搜尋、排除並關閉連拍去重">重設條件</button>
+                </div>
 
                 <!-- 可摺疊進階條件（同車同點去重秒數） -->
                 <div class="advanced-drawer hidden" id="advancedDrawer">
+                    <div class="adv-row">
+                        <span id="defaultTimeLabel"></span>
+                        <button type="button" class="btn-link" id="btnSaveTime">將目前時段設為預設</button>
+                    </div>
                     <div class="adv-row">
                         <label class="inline-check" title="同一車號在同一監視器處所短時間內重複辨識時，合併為 1 筆計算">
                             <input type="checkbox" id="chkDedup" checked>
@@ -118,7 +125,7 @@
                 <div class="selected-plates-bar hidden" id="selectedPlatesBar">
                     <div class="spb-head">
                         <span class="spb-label" id="selectedPlatesLabel">已選 0 車</span>
-                        <button type="button" class="btn-link" id="btnClearSelectedBar">清空（看全部）</button>
+                        <button type="button" class="btn-link" id="btnClearSelectedBar">清除已選</button>
                     </div>
                     <div class="selected-chips" id="selectedPlatesChips"></div>
                 </div>
@@ -135,7 +142,7 @@
             <section class="paper-card results-card" aria-label="分析結果">
                 <nav class="bookmark-tabs" role="tablist">
                     <button type="button" class="bm-tab active" data-tab="vehicles" role="tab" aria-selected="true">
-                        車號 <span class="tab-num" id="badgeVehicles">0</span>
+                        候選車號 <span class="tab-num" id="badgeVehicles">0</span>
                     </button>
                     <button type="button" class="bm-tab" data-tab="hotspots" role="tab" aria-selected="false">
                         處所 <span class="tab-num" id="badgeHotspots">0</span>
@@ -148,10 +155,10 @@
                     </button>
                 </nav>
 
-                <!-- 分頁 1：車號彙總（點車號＝單選聚焦，點核取方塊＝多選疊加） -->
+                <!-- 已選多車時，點列僅標示，保留勾選集合。 -->
                 <div class="tab-pane active" id="tab-vehicles">
                     <div class="pane-toolbar">
-                        <span class="toolbar-hint">點車號單選・勾選框多選</span>
+                        <span class="toolbar-hint" id="vehicleHint">點車號單選・勾選框多選</span>
                         <div class="toolbar-right">
                             <select id="vehicleSort" class="mini-select" aria-label="車號排序方式">
                                 <option value="count">依次數</option>
@@ -181,7 +188,7 @@
                     <div class="ledger-list" id="hotspotList"></div>
                 </div>
 
-                <!-- 分頁 3：共現／同行偵測（伴隨車組排行與單次事件同一捲動流，不互相擠壓） -->
+                <!-- 分頁 3：時空共現紀錄（共現車組排行與單次事件同一捲動流，不互相擠壓） -->
                 <div class="tab-pane" id="tab-cooccur">
                     <div class="pane-toolbar cooccur-bar">
                         <div class="cooccur-param">
@@ -201,6 +208,7 @@
                         </div>
                     </div>
                     <div class="cooccur-scroll-body">
+                        <p class="co-note">共現僅表示紀錄符合時空條件，無法單憑此認定同行。</p>
                         <div class="cooccur-pairs-box hidden" id="cooccurPairsBox"></div>
                         <div class="ledger-list cooccur-events-list" id="cooccurList"></div>
                     </div>
@@ -226,6 +234,19 @@
         <section class="map-pane" id="mapPane" aria-label="車輛點位地圖與時段篩選">
             <div class="map-stage" id="mapStage">
                 <div id="map" class="map-canvas"></div>
+                <section id="importOverview" class="import-overview hidden" aria-label="匯入概況">
+                    <div class="overview-head">
+                        <h2>報表概況</h2>
+                        <button type="button" class="btn-link" id="btnOverviewAudit">核對來源與去重 →</button>
+                    </div>
+                    <div id="overviewStats"></div>
+                    <div class="overview-times">
+                        <button type="button" data-preset="00:00,23:59" class="chip">全天 00:00–23:59</button>
+                        <button type="button" data-preset="22:00,03:00" class="chip">深夜 22:00–03:00</button>
+                    </div>
+                    <div id="overviewScope" aria-live="polite"></div>
+                </section>
+                <div id="mapMode" class="map-mode"></div>
 
                 <!-- 地圖上方單行浮動列（收斂圖層設定至浮動選單，任何寬度皆不換行） -->
                 <div class="map-floating-bar">
@@ -237,7 +258,7 @@
                     <div class="map-controls">
                         <label class="map-toggle" title="顯示同路段流向線（線寬代表通行次數，附稀疏代表箭頭）">
                             <input type="checkbox" id="chkShowTrack" checked>
-                            <span>軌跡線</span>
+                            <span>示意連線</span>
                         </label>
 
                         <div class="map-layers-wrap" id="mapLayersWrap">
@@ -291,7 +312,7 @@
                     <div class="dock-collapsed-info">
                         <span class="title-tape"></span>
                         <span class="dock-collapsed-title">時段與日期</span>
-                        <span class="dock-collapsed-summary" id="dockSummaryText">22:00–03:00（跨午夜）｜全部</span>
+                        <span class="dock-collapsed-summary" id="dockSummaryText">00:00–23:59｜全部</span>
                     </div>
                     <span class="dock-toggle-pill">展開時間軸 ▴</span>
                 </div>
@@ -332,17 +353,17 @@
                             </div>
 
                             <div class="preset-inline" aria-label="常用時段">
-                                <button type="button" class="chip active" data-preset="22:00,03:00">深夜 22–03</button>
+                                <button type="button" class="chip" data-preset="22:00,03:00">深夜 22–03</button>
                                 <button type="button" class="chip" data-preset="00:00,06:00">凌晨 00–06</button>
                                 <button type="button" class="chip" data-preset="18:00,06:00">夜間 18–06</button>
-                                <button type="button" class="chip" data-preset="00:00,23:59">全天 00–24</button>
+                                <button type="button" class="chip active" data-preset="00:00,23:59">全天</button>
                             </div>
                         </div>
 
                         <div class="dock-top-right">
                             <span class="chart-legend" aria-hidden="true">
                                 <i class="cl-dot cl-sel"></i>選中
-                                <i class="cl-dot cl-peak"></i>高峰
+                                <i class="cl-dot cl-peak"></i>最多
                             </span>
                             <span class="chart-hint" id="chartHoverInfo">右拖同日・左拉跨夜</span>
                             <button type="button" class="mini-pill-toggle" id="btnHourMultiToggle" aria-pressed="false" title="開啟後可直接點擊多根柱狀進行多選（免按 Ctrl）">多選</button>
@@ -388,7 +409,7 @@
                         </div>
                         <div class="empty-meta">
                             <span>✓ 支援 .xlsx / .xls / .csv 多檔合併</span>
-                            <span>✓ 100% 本機瀏覽器運算，資料不離機</span>
+                            <span>✓ 本機分析，紙面模式不需外部圖磚</span>
                         </div>
                     </div>
                 </div>
@@ -406,6 +427,13 @@
     <script src="js/parser.js"></script>
     <script src="js/analyzer.js"></script>
     <script src="js/map.js"></script>
+    <dialog id="auditDrawer" aria-labelledby="auditTitle">
+        <div class="audit-head"><h2 id="auditTitle">分析條件與資料核對</h2>
+            <form method="dialog"><button type="submit" class="btn-subtle" autofocus>關閉 ✕</button></form>
+        </div>
+        <div id="auditContent"></div>
+    </dialog>
+    <script src="js/report.js"></script>
     <script src="js/app.js"></script>
 </body>
 </html>

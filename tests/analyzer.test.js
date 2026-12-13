@@ -331,7 +331,7 @@ test('D 回歸：連拍去重於有座標時依實際距離判定，同名遠點
     // 35 公尺補名保留顯示名稱，但不與原始處所強制共用 N: 鍵
     const nearRec = parsed.records.find((r) => r.plate === 'FFF6666');
     const origRec = parsed.records.find((r) => r.plate === 'EEE5555');
-    assert.match(nearRec.placeName, /邊界路口（無備註鄰近點）/);
+    assert.match(nearRec.placeName, /邊界路口（鄰近處所參考名稱）/);
     assert.notEqual(nearRec.placeKey, origRec.placeKey);
 });
 
@@ -444,6 +444,73 @@ test('F 回歸：英文欄序解析座標不衝突，且嚴格拒絕不存在之
     const pInvalid = Parser.parseRows(invalidRows, 'dates.csv');
     assert.equal(pInvalid.skipped, 2);
     assert.equal(pInvalid.records.length, 1);
+});
+
+test('核對紀錄分開保留匯入重複與連拍依據，且不改變最終筆數', () => {
+    const rows = [
+        ['車號', '時間', '備註', '經緯度'],
+        ['示例甲', '115/12/01 22:01:00', '點一', '(23,120)'],
+        ['示例甲', '115/12/01 22:01:00', '點一', '(23,120)'],
+        ['示例甲', '115/12/01 22:01:15', '點一', '(23,120)'],
+        ['示例甲', '115/12/01 22:01:14', '點一', ''],
+        ['示例乙', '115/12/02 03:00:59', '點二', ''],
+        ['示例乙', '115/12/02 03:01:00', '點二', '']
+    ];
+    const seen = [];
+    const merged = Analyzer.mergeUniqueRecords([], Parser.parseRows(rows, 'sample.csv').records,
+        (a, b) => seen.push([a.sourceRow, b.sourceRow]));
+    assert.deepEqual(seen, [[2, 3]]);
+    const records = Parser.enrichMissingRemarks(merged.records);
+    const burst = [];
+    const opts = { startTime: '22:00', endTime: '03:00', enableDedup: true, dedupSeconds: 15 };
+    const result = Analyzer.filterRecords(records, {
+        ...opts, onDuplicate: (a, b, byName) => burst.push([a.sourceRow, b.sourceRow, byName])
+    });
+    assert.deepEqual(result, Analyzer.filterRecords(records, opts));
+    assert.deepEqual(burst, [[2, 5, true], [2, 4, false]]);
+    assert.equal(result.records.length, 2);
+    assert.equal(result.records[1].timeStr, '03:00:59');
+});
+
+test('分析條件與核對表保留自選小時和實際搜尋範圍，六表寫入凍結窗格及自動篩選', () => {
+    const Report = require('../js/report.js');
+    const ctx = { Uint8Array, ArrayBuffer, DataView, Buffer };
+    ctx.window = ctx;
+    ctx.self = ctx;
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../vendor/xlsx/xlsx.bundle.js'), 'utf8'), ctx);
+    const X = ctx.XLSX;
+    const wb = X.utils.book_new();
+    const records = [{ rocDateTime: '115/12/01 09:00:00', lat: null, hasOriginalRemark: false }];
+    const state = {
+        selectedHours: new Set([22, 9]), selectedDays: new Set(['2026-12-01']),
+        selectedPlates: new Set(), excludedPlates: new Set(), lastScopeOpts: { keyword: '' },
+        keyword: '僅供搜尋候選', fileNames: ['sample.csv'], allRecords: records, filteredRecords: records,
+        importStats: { totalRead: 2, skipped: 0, importDuplicates: 1 },
+        dedupRemoved: 0, dedupNameOnlyRemoved: 0, scopedVehicleSummaries: [{}],
+        coTimeMin: 10, coDistMeter: 100, coMinCars: 2
+    };
+    Report.appendAuditSheet(X, wb, state, new Date());
+    for (let i = 1; i < 6; i++) {
+        X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([['欄位', '筆數'], ['範例', 1]]), '測試' + i);
+    }
+    const bytes = Report.workbookBytes(X, wb);
+    const zip = X.CFB.read(bytes, { type: 'array' });
+    const roundTrip = X.read(bytes, { type: 'array' });
+    assert.equal(roundTrip.SheetNames[0], '分析條件與資料核對');
+    const rows = X.utils.sheet_to_json(roundTrip.Sheets[roundTrip.SheetNames[0]], { header: 1 });
+    const values = new Map(rows.map(([, key, val]) => [key, val]));
+    const version = 'v' + fs.readFileSync(path.join(__dirname, '../version.txt'), 'utf8').trim();
+    assert.equal(values.get('程式版本'), version);
+    assert.ok(fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8').includes('車行軌跡手帳 ' + version));
+    assert.equal(values.get('最終明細筆數'), 1);
+    assert.equal(values.get('時段'), '09 時、22 時');
+    assert.equal(values.get('生效的搜尋條件'), '無');
+    for (let i = 1; i <= 6; i++) {
+        const entry = X.CFB.find(zip, '/xl/worksheets/sheet' + i + '.xml');
+        const xml = new TextDecoder().decode(entry.content);
+        assert.match(xml, /<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/);
+        assert.match(xml, /<autoFilter ref="A1:/);
+    }
 });
 
 test('以本機 xlsx.bundle.js 驗證環境變數指定之範例報表（未指定則略過）', async (t) => {

@@ -125,6 +125,7 @@
 
         L.control.zoom({ position: 'bottomleft' }).addTo(map);
 
+        L.control.scale({ position: 'bottomleft', imperial: false, maxWidth: 90 }).addTo(map);
         const trackLayer = L.layerGroup().addTo(map);
         const arrowLayer = L.layerGroup().addTo(map);
         const markerLayer = L.layerGroup().addTo(map);
@@ -658,6 +659,7 @@
                     autoPanPaddingTopLeft: L.point(24, 112),
                     autoPanPaddingBottomRight: L.point(24, 36)
                 });
+                marker.plates = new Set(spot.records.map(r => r.plate));
                 marker.addTo(markerLayer);
 
                 markerByPlaceKey.set(spot.placeKey, marker);
@@ -677,9 +679,20 @@
         function fitBounds() {
             if (!lastBounds || !lastBounds.isValid()) return;
             map.fitBounds(lastBounds, {
+                // 快速逐車切換時，避免前一次縮放動畫蓋過最新的顯示範圍。
+                animate: false,
                 padding: [56, 56],
                 maxZoom: 16
             });
+        }
+
+        function highlightPlate(plate) {
+            for (const marker of markerByPlaceKey.values()) {
+                const match = plate && marker.plates.has(plate);
+                marker.setOpacity(plate && !match ? 0.35 : 1);
+                const element = marker.getElement();
+                if (element) element.classList.toggle('highlighted-pin', Boolean(match));
+            }
         }
 
         function focusPlace(placeKey, lat, lng) {
@@ -751,6 +764,7 @@
             fitBounds,
             focusPlace,
             highlightPlaces,
+            highlightPlate,
             invalidateSize
         };
     }

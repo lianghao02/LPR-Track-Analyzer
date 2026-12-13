@@ -22,6 +22,70 @@
         return String(n).padStart(2, '0');
     }
 
+    function normalizePlateToken(raw) {
+        return String(raw ?? '')
+            .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+            .replace(/\u3000/g, ' ')
+            .trim()
+            .toUpperCase()
+            .replace(/[\s\-‐‑‒–—―−_]+/g, '');
+    }
+
+    /**
+     * 解析關鍵字字串：
+     * - 含逗號／頓號／分號／直線／換行時，各段以 OR（聯集）比對
+     * - 空白分隔且全部詞皆為英數連字號格式（如 "AAA1111 BB2222"）時，視為多車號 OR 查詢
+     * - 其餘（如 "新化 忠孝路"）維持空白 AND 查詢
+     */
+    function parseKeywordQuery(rawKeyword) {
+        const text = String(rawKeyword || '')
+            .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+            .replace(/\u3000/g, ' ')
+            .trim();
+        if (!text) return { mode: 'empty', groups: [] };
+
+        const hasExplicitOr = /[,、，;；|\r\n]/.test(text);
+        if (hasExplicitOr) {
+            const groups = text
+                .split(/[,、，;；|\r\n]+/)
+                .map((seg) => seg.trim().split(/\s+/).filter(Boolean))
+                .filter((g) => g.length > 0);
+            return { mode: 'or-groups', groups };
+        }
+
+        const tokens = text.split(/\s+/).filter(Boolean);
+        const plateLikeRe = /^[A-Za-z0-9\-‐‑‒–—―−_]+$/;
+        if (
+            tokens.length >= 2 &&
+            tokens.every((t) => plateLikeRe.test(t) && normalizePlateToken(t).length >= 2)
+        ) {
+            return {
+                mode: 'or-plates',
+                groups: tokens.map((t) => [t])
+            };
+        }
+
+        return { mode: 'and', groups: [tokens] };
+    }
+
+    function matchSingleTerm(rec, term) {
+        const lowerTerm = term.toLowerCase();
+        const haystack = `${rec.plate} ${rec.rawPlate || ''} ${rec.placeName} ${rec.rawRemark} ${rec.source}`.toLowerCase();
+        if (haystack.includes(lowerTerm)) return true;
+        const cleanTerm = normalizePlateToken(term);
+        if (cleanTerm.length >= 2 && rec.plate && rec.plate.includes(cleanTerm)) {
+            return true;
+        }
+        return false;
+    }
+
+    function matchesKeywordQuery(rec, parsedQuery) {
+        if (!parsedQuery || parsedQuery.groups.length === 0) return true;
+        return parsedQuery.groups.some((andTerms) =>
+            andTerms.every((term) => matchSingleTerm(rec, term))
+        );
+    }
+
     function haversineMeters(lat1, lng1, lat2, lng2) {
         const R = 6371000;
         const toRad = (d) => (d * Math.PI) / 180;
@@ -239,19 +303,19 @@
         const skipTimeFilter = Boolean(opts.skipTimeFilter || opts.skipDailyWindow);
         const skipDayFilter = Boolean(opts.skipDayFilter);
         const excluded = opts.excludedPlates instanceof Set ? opts.excludedPlates : new Set(opts.excludedPlates || []);
-        const keywords = String(opts.keyword || '')
-            .trim()
-            .toLowerCase()
-            .split(/\s+/)
-            .filter(Boolean);
+        const included = opts.includePlates
+            ? (opts.includePlates instanceof Set ? opts.includePlates : new Set(opts.includePlates))
+            : null;
+        const hasIncludePlates = Boolean(included && included.size > 0);
+        const parsedQuery = parseKeywordQuery(opts.keyword);
 
         const matched = [];
         for (const rec of allRecords) {
             if (excluded.has(rec.plate)) continue;
+            if (hasIncludePlates && !included.has(rec.plate)) continue;
 
-            if (keywords.length > 0) {
-                const haystack = `${rec.plate} ${rec.placeName} ${rec.rawRemark} ${rec.source}`.toLowerCase();
-                if (!keywords.every((kw) => haystack.includes(kw))) continue;
+            if (parsedQuery.groups.length > 0 && !matchesKeywordQuery(rec, parsedQuery)) {
+                continue;
             }
 
             if (!skipTimeFilter) {
@@ -639,6 +703,9 @@
 
     const api = {
         PLATE_PALETTE,
+        normalizePlateToken,
+        parseKeywordQuery,
+        matchesKeywordQuery,
         parseHHMM,
         assignPlateColors,
         isMinuteInWindow,

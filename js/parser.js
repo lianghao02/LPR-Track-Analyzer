@@ -17,6 +17,21 @@
         return String(n).padStart(2, '0');
     }
 
+    /**
+     * 正規化車號：全形轉半形、轉大寫並移除空白與各類連字號／底線
+     * 讓 AAA-1111、AAA111-1、AAA1111 等異體寫法統一歸併為同一台車
+     */
+    function normalizePlate(raw) {
+        const text = String(raw ?? '')
+            .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+            .replace(/\u3000/g, ' ')
+            .trim()
+            .toUpperCase();
+        if (!text) return '';
+        const cleaned = text.replace(/[\s\-‐‑‒–—―−_]+/g, '');
+        return cleaned || text;
+    }
+
     function haversineMeters(lat1, lng1, lat2, lng2) {
         const R = 6371000;
         const toRad = (d) => (d * Math.PI) / 180;
@@ -238,7 +253,8 @@
             const row = rows[r];
             if (!row || row.every((c) => String(c || '').trim() === '')) continue;
 
-            const plate = String(row[map.plate] ?? '').trim().toUpperCase();
+            const rawPlate = String(row[map.plate] ?? '').trim().toUpperCase();
+            const plate = normalizePlate(rawPlate);
             const parsedTime = parseDateTime(row[map.time]);
             if (!plate || !parsedTime) {
                 skipped++;
@@ -256,6 +272,7 @@
                 id: `${fileName || 'file'}#${r + 1}`,
                 seq: map.index >= 0 ? String(row[map.index] ?? '').trim() : String(r + 1),
                 plate,
+                rawPlate,
                 timestamp: parsedTime.timestamp,
                 adYear: parsedTime.adYear,
                 rocYear: parsedTime.rocYear,
@@ -384,6 +401,7 @@
     }
 
     const api = {
+        normalizePlate,
         parseDateTime,
         parseCoords,
         parseCsvText,

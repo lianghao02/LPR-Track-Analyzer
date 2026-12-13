@@ -111,6 +111,110 @@ test('跨午夜歸屬場次日、單晚晚數計算與追加匯入去重正確�
     assert.equal(merged.duplicatesSkipped, 4);
 });
 
+test('車號正規化可歸併連字號異體、全形與空白並保留原始車號', () => {
+    assert.equal(Parser.normalizePlate('AAA-1111'), 'AAA1111');
+    assert.equal(Parser.normalizePlate('AAA111-1'), 'AAA1111');
+    assert.equal(Parser.normalizePlate('aaa 1111'), 'AAA1111');
+    assert.equal(Parser.normalizePlate('ａａａ－１１１１'), 'AAA1111');
+    assert.equal(Parser.normalizePlate('BB-2222'), 'BB2222');
+    assert.equal(Parser.normalizePlate('BB2222'), 'BB2222');
+
+    const rows = [
+        ['編號', '車號', '時間', '來源', '備註', '經緯度'],
+        [1, 'AAA-1111', '115/12/01 21:00:00', '高雄市', '點A交流道', '(22.85,120.26)'],
+        [2, 'AAA111-1', '115/12/01 21:00:05', '嘉義縣', '點A交流道', '(22.85,120.26)'],
+        [3, 'AAA1111', '115/12/01 09:15:00', '臺南市', '點B路口', '(23.00,120.22)'],
+        [4, 'BB-2222', '115/12/01 10:00:00', '高雄市', '點C路口', '(22.63,120.30)'],
+        [5, 'BB2222', '115/12/01 07:30:00', '臺南市', '點D路段', '(23.10,120.35)']
+    ];
+    const parsed = Parser.parseRows(rows, 'variants.csv');
+    Parser.enrichMissingRemarks(parsed.records);
+
+    // 原始車號保留，標準車號已統一
+    assert.equal(parsed.records[0].plate, 'AAA1111');
+    assert.equal(parsed.records[0].rawPlate, 'AAA-1111');
+    assert.equal(parsed.records[1].plate, 'AAA1111');
+    assert.equal(parsed.records[1].rawPlate, 'AAA111-1');
+
+    // 同車同處所 15 秒去重應在歸併後生效（AAA-1111 與 AAA111-1 於 5 秒內同點）
+    const allDay = Analyzer.filterRecords(parsed.records, {
+        startTime: '00:00',
+        endTime: '23:59',
+        enableDedup: true,
+        dedupSeconds: 15
+    });
+    assert.equal(allDay.removed, 1);
+    assert.equal(allDay.records.length, 4);
+
+    const colorMap = Analyzer.assignPlateColors(parsed.records);
+    const vehicles = Analyzer.summarizeByVehicle(allDay.records, colorMap, 'plate', {
+        startTime: '00:00',
+        endTime: '23:59'
+    });
+    assert.equal(vehicles.length, 2);
+    assert.deepEqual(vehicles.map((v) => v.plate), ['AAA1111', 'BB2222']);
+    assert.equal(vehicles[0].count, 2);
+    assert.equal(vehicles[1].count, 2);
+});
+
+test('多車號關鍵字 OR 查詢與 includePlates 範圍鎖定（處所／共現／明細／直方圖）', () => {
+    const rows = [
+        ['編號', '車號', '時間', '來源', '備註', '經緯度'],
+        [1, 'AAA-1111', '115/12/01 22:10:00', '臺南市', '永康區永安路口', '(23.049,120.241)'],
+        [2, 'BB-2222', '115/12/01 22:12:00', '臺南市', '永康區永安路口', '(23.049,120.241)'],
+        [3, 'CCC-3333', '115/12/01 22:13:00', '臺南市', '永康區永安路口', '(23.049,120.241)'],
+        [4, 'CCC3333', '115/12/01 23:20:00', '臺南市', '新化區忠孝路口', '(23.035,120.308)']
+    ];
+    const parsed = Parser.parseRows(rows, 'scope.csv');
+    Parser.enrichMissingRemarks(parsed.records);
+    const colorMap = Analyzer.assignPlateColors(parsed.records);
+
+    // 空白分隔多車號（含連字號）自動以 OR 聯集命中
+    const multiKw = Analyzer.filterRecords(parsed.records, {
+        startTime: '00:00',
+        endTime: '23:59',
+        keyword: 'AAA-1111 BB2222',
+        enableDedup: false
+    });
+    assert.equal(multiKw.records.length, 2);
+    assert.deepEqual(multiKw.records.map((r) => r.plate).sort(), ['AAA1111', 'BB2222']);
+
+    // 空白分隔中文處所維持 AND
+    const placeAnd = Analyzer.filterRecords(parsed.records, {
+        startTime: '00:00',
+        endTime: '23:59',
+        keyword: '新化區 忠孝路',
+        enableDedup: false
+    });
+    assert.equal(placeAnd.records.length, 1);
+    assert.equal(placeAnd.records[0].plate, 'CCC3333');
+
+    // includePlates 鎖定選定車號：共現與處所僅出現已選的 2 車，不混入 CCC3333
+    const scoped = Analyzer.filterRecords(parsed.records, {
+        startTime: '00:00',
+        endTime: '23:59',
+        includePlates: new Set(['AAA1111', 'BB2222']),
+        enableDedup: false
+    });
+    assert.equal(scoped.records.length, 2);
+
+    const hotspots = Analyzer.summarizeHotspots(scoped.records, colorMap, 'vehicles', {
+        startTime: '00:00',
+        endTime: '23:59'
+    });
+    assert.equal(hotspots.length, 1);
+    assert.equal(hotspots[0].vehicleCount, 2);
+    assert.deepEqual(hotspots[0].vehicles.map((v) => v.plate).sort(), ['AAA1111', 'BB2222']);
+
+    const co = Analyzer.detectCooccurrences(scoped.records, { maxMinutes: 10, maxMeters: 100, minVehicles: 2 }, colorMap);
+    assert.equal(co.length, 1);
+    assert.deepEqual(co[0].plates.slice().sort(), ['AAA1111', 'BB2222']);
+
+    const hourly = Analyzer.computeHourlyDistribution(scoped.records);
+    assert.equal(hourly[22].count, 2);
+    assert.equal(hourly[23].count, 0);
+});
+
 test('以本機 xlsx.bundle.js 驗證環境變數指定之範例報表（未指定則略過）', (t) => {
     const samplePath = process.env.LPR_SAMPLE_XLSX;
     if (!samplePath || !fs.existsSync(samplePath)) {

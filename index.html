@@ -81,10 +81,13 @@
             <!-- 精簡頂部搜尋＋目前篩選條件摘要卡 -->
             <section class="paper-card search-card" aria-label="搜尋與篩選摘要">
                 <div class="search-line">
-                    <div class="search-box">
-                        <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                        <input type="text" id="keywordInput" placeholder="搜尋處所關鍵字或車號…" aria-label="搜尋處所關鍵字或車號">
-                        <button type="button" class="icon-clear hidden" id="btnClearKeyword" aria-label="清除搜尋">✕</button>
+                    <div class="search-input-wrap" id="searchInputWrap">
+                        <div class="search-box">
+                            <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                            <input type="text" id="keywordInput" placeholder="搜尋車號（可多組）或處所關鍵字…" aria-label="搜尋車號或處所關鍵字" autocomplete="off">
+                            <button type="button" class="icon-clear hidden" id="btnClearKeyword" aria-label="清除搜尋">✕</button>
+                        </div>
+                        <div class="plate-suggest-popover hidden" id="plateSuggestPopover" role="listbox" aria-label="車號快速多選"></div>
                     </div>
                     <button type="button" class="btn-subtle" id="btnToggleAdvanced" aria-expanded="false">
                         進階 <span class="adv-dot hidden" id="advActiveDot"></span>
@@ -109,6 +112,15 @@
                         <span class="unit-label">秒內去重</span>
                         <span class="dedup-count" id="dedupSavedInfo"></span>
                     </div>
+                </div>
+
+                <!-- 已選定車號標籤列（多選跨搜尋保留、連動處所／共現／明細／直方圖） -->
+                <div class="selected-plates-bar hidden" id="selectedPlatesBar">
+                    <div class="spb-head">
+                        <span class="spb-label" id="selectedPlatesLabel">已選 0 車</span>
+                        <button type="button" class="btn-link" id="btnClearSelectedBar">清空（看全部）</button>
+                    </div>
+                    <div class="selected-chips" id="selectedPlatesChips"></div>
                 </div>
 
                 <!-- 已排除車牌標籤區 -->
@@ -197,10 +209,7 @@
                 <!-- 分頁 4：篩選明細 -->
                 <div class="tab-pane" id="tab-records">
                     <div class="pane-toolbar">
-                        <label class="inline-check">
-                            <input type="checkbox" id="chkRecordsSelectedOnly">
-                            <span>僅看地圖已選車輛</span>
-                        </label>
+                        <span class="toolbar-hint" id="recordsScopeHint">全部車輛（未指定車號）</span>
                         <span class="toolbar-hint" id="recordsCountNote">0 筆</span>
                     </div>
                     <div class="ledger-list" id="recordsList"></div>
@@ -286,8 +295,16 @@
                     <span class="dock-toggle-pill">展開時間軸 ▴</span>
                 </div>
 
-                <!-- 展開態：寬版 24H 柱狀圖＋整排日期場次 -->
+                <!-- 展開態：由上到下為 24H 直方圖 → 1. 時段 → 2. 日期 -->
                 <div class="dock-expanded-body" id="dockExpandedBody">
+                    <!-- 寬版 24H 互動柱狀圖（底色槽內含對應筆數） -->
+                    <div class="dock-chart-wrap">
+                        <div class="hourly-chart dock-hourly-chart" id="hourlyChart" role="img" aria-label="0時至23時車輛出現次數長條圖，可拖曳或點選多小時"></div>
+                        <div class="hourly-axis" aria-hidden="true">
+                            <span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>23</span>
+                        </div>
+                    </div>
+
                     <div class="dock-top-row">
                         <div class="dock-top-left">
                             <h2 class="card-title dock-title">
@@ -332,14 +349,6 @@
                                 <span>收合</span>
                                 <span aria-hidden="true">▾</span>
                             </button>
-                        </div>
-                    </div>
-
-                    <!-- 寬版 24H 互動柱狀圖 -->
-                    <div class="dock-chart-wrap">
-                        <div class="hourly-chart dock-hourly-chart" id="hourlyChart" role="img" aria-label="0時至23時車輛出現次數長條圖，可拖曳或點選多小時"></div>
-                        <div class="hourly-axis" aria-hidden="true">
-                            <span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>23</span>
                         </div>
                     </div>
 

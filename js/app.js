@@ -436,9 +436,13 @@
         };
 
         // 未選車號（0 台）＝不限車號（顯示全部）；已選 1 台以上＝鎖定僅看已選車號
+        // 當搜尋框正在找車號（命中任一車號，如輸入 "316"、"28" 連續多選）時，不拿該車號關鍵字反過來過濾掉其他已選車號；
+        // 若輸入的是純處所關鍵字（未命中任何車號，如 "忠孝路"），才套用於已選車組做處所交集查詢。
         const hasPlateScope = state.selectedPlates.size > 0;
+        const isPlateSearchKeyword = Boolean(state.keyword.trim()) && getPlateSuggestions(state.keyword).length > 0;
         const scopeOpts = {
             ...baseOpts,
+            keyword: hasPlateScope && isPlateSearchKeyword ? '' : baseOpts.keyword,
             includePlates: hasPlateScope ? state.selectedPlates : null
         };
 
@@ -1492,7 +1496,7 @@
             } else {
                 state.selectedPlates.delete(plate);
             }
-            recomputeAndRender({ autoFitMap: false });
+            recomputeAndRender({ autoFitMap: chk.checked });
             renderPlateSuggestPopover();
         });
     }
@@ -1611,7 +1615,7 @@
             } else {
                 state.selectedPlates.delete(plate);
             }
-            recomputeAndRender({ autoFitMap: false });
+            recomputeAndRender({ autoFitMap: e.target.checked });
             return;
         }
 

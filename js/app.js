@@ -12,6 +12,7 @@
         fileNames: [],
         allRecords: [],
         colorMap: new Map(),
+        isImporting: false,
 
         // 步驟 1：時段條件（24H 起訖 OR 自選任意多小時）
         startTime: '22:00',
@@ -65,6 +66,9 @@
         btnMobileToggleView: $('btnMobileToggleView'),
         headerStats: $('headerStats'),
         dropOverlay: $('dropOverlay'),
+        loadingOverlay: $('loadingOverlay'),
+        loadingTitle: $('loadingTitle'),
+        loadingDesc: $('loadingDesc'),
         workspace: $('workspace'),
         btnCollapsePane: $('btnCollapsePane'),
         emptyStage: $('emptyStage'),
@@ -281,22 +285,57 @@
     /* ========================
        檔案匯入（支援全新匯入與追加合併）
        ======================== */
+    function setImportingUI(active, title, desc) {
+        state.isImporting = active;
+        if (els.fileInput) els.fileInput.disabled = active;
+        if (els.appendFileInput) els.appendFileInput.disabled = active;
+        if (els.loadingOverlay) {
+            els.loadingOverlay.classList.toggle('active', active);
+            els.loadingOverlay.setAttribute('aria-hidden', active ? 'false' : 'true');
+        }
+        if (els.loadingTitle && title !== undefined) els.loadingTitle.textContent = title;
+        if (els.loadingDesc && desc !== undefined) els.loadingDesc.textContent = desc;
+    }
+
     async function handleFiles(fileList, mode) {
+        if (state.isImporting) {
+            showToast('報表正在解析匯入中，請稍候完成後再操作');
+            els.fileInput.value = '';
+            els.appendFileInput.value = '';
+            return;
+        }
+
         const isAppend = mode === 'append' && state.allRecords.length > 0;
         const files = Array.from(fileList || []).filter((f) =>
             /\.(xlsx|xls|csv)$/i.test(f.name)
         );
         if (files.length === 0) {
             showToast('請選取 .xlsx、.xls 或 .csv 格式的車行報表');
+            els.fileInput.value = '';
+            els.appendFileInput.value = '';
             return;
         }
+
+        setImportingUI(
+            true,
+            `${isAppend ? '正在追加解析報表' : '正在解析報表'}（第 1 / ${files.length} 檔）`,
+            `目前讀取：${files[0].name}`
+        );
 
         try {
             const incoming = [];
             let totalSkipped = 0;
             const names = [];
 
-            for (const file of files) {
+            for (let i = 0; i < files.length; i++) {
+                const file = files[i];
+                setImportingUI(
+                    true,
+                    `${isAppend ? '正在追加解析報表' : '正在解析報表'}（第 ${i + 1} / ${files.length} 檔）`,
+                    `目前讀取：${file.name}`
+                );
+                // 讓出一個事件迴圈以便瀏覽器繪製載入中狀態，避免大檔解析前畫面未更新
+                await new Promise((resolve) => setTimeout(resolve, 0));
                 const res = await Parser.parseFile(file, window.XLSX);
                 incoming.push(...res.records);
                 totalSkipped += res.skipped;
@@ -343,6 +382,7 @@
             console.error(err);
             showToast(`讀取檔案失敗：${err.message || err}`);
         } finally {
+            setImportingUI(false, '正在解析報表…', '請稍候，解析完成前請勿重複匯入');
             els.fileInput.value = '';
             els.appendFileInput.value = '';
         }
@@ -1158,7 +1198,24 @@
         dragCounter = 0;
         els.dropOverlay.classList.remove('active');
         if (e.dataTransfer && e.dataTransfer.files.length > 0) {
-            handleFiles(e.dataTransfer.files, 'replace');
+            if (state.isImporting) {
+                showToast('報表正在解析匯入中，請稍候完成後再操作');
+                return;
+            }
+            const droppedFiles = Array.from(e.dataTransfer.files);
+            const validFiles = droppedFiles.filter((f) => /\.(xlsx|xls|csv)$/i.test(f.name));
+            if (validFiles.length > 0 && state.allRecords.length > 0) {
+                const confirmed = window.confirm(
+                    `目前已載入 ${state.fileNames.length} 份報表（共 ${state.allRecords.length.toLocaleString()} 筆紀錄）。\n\n` +
+                    `確定要以拖放的 ${validFiles.length} 份檔案「覆蓋」現有分析結果嗎？\n\n` +
+                    `按「取消」將保留現有資料（如需合併請改點右上角「＋追加」）。`
+                );
+                if (!confirmed) {
+                    showToast('已取消拖放覆蓋，保留現有分析結果');
+                    return;
+                }
+            }
+            handleFiles(droppedFiles, 'replace');
         }
     });
 

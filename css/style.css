@@ -2222,6 +2222,61 @@ button:focus:not(:focus-visible) {
     color: var(--ink-secondary);
 }
 
+/* ---------- 報表解析載入遮罩 ---------- */
+.loading-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: rgba(43, 76, 111, 0.28);
+    backdrop-filter: blur(3px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+}
+
+.loading-overlay.active {
+    display: flex;
+}
+
+.loading-card {
+    background: var(--paper-sheet);
+    border: 1.5px solid var(--pen-blue);
+    border-radius: var(--radius-lg);
+    padding: 28px 36px;
+    min-width: 280px;
+    max-width: 440px;
+    text-align: center;
+    box-shadow: var(--shadow-float);
+}
+
+.loading-spinner {
+    width: 36px;
+    height: 36px;
+    margin: 0 auto 14px;
+    border: 3.5px solid rgba(43, 76, 111, 0.18);
+    border-top-color: var(--pen-blue);
+    border-radius: 50%;
+    animation: lprSpin 0.85s linear infinite;
+}
+
+@keyframes lprSpin {
+    to { transform: rotate(360deg); }
+}
+
+.loading-title {
+    font-size: 15.5px;
+    font-weight: 700;
+    color: var(--pen-blue);
+}
+
+.loading-desc {
+    margin-top: 6px;
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+    word-break: break-all;
+}
+
 /* ---------- 地圖點位（單車實心圓、多車白紙心雙環印章）、起終點與雙翼大箭頭 ---------- */
 .lpr-pin {
     position: relative;

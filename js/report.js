@@ -2,7 +2,7 @@
 (function (root) {
     'use strict';
 
-    const version = 'v1.1.0';
+    const version = 'v1.1.1';
     const title = '分析條件與資料核對';
     const hh = (h) => String(h).padStart(2, '0');
 

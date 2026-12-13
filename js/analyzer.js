@@ -359,9 +359,11 @@
                 });
                 return false;
             }
-            if (onDuplicate) onDuplicate(cur, r);
             const mergedRefs = mergeSourceRefs(cur.sourceRefs, incomingRefs);
-            const preferred = compareRecordsStable(r, cur) < 0 ? r : cur;
+            const rWins = compareRecordsStable(r, cur) < 0;
+            const preferred = rWins ? r : cur;
+            const dropped = rWins ? cur : r;
+            if (onDuplicate) onDuplicate(preferred, dropped);
             byFp.set(fp, {
                 ...preferred,
                 sourceRefs: mergedRefs

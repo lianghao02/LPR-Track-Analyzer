@@ -470,6 +470,16 @@ test('核對紀錄分開保留匯入重複與連拍依據，且不改變最終�
     assert.deepEqual(burst, [[2, 5, true], [2, 4, false]]);
     assert.equal(result.records.length, 2);
     assert.equal(result.records[1].timeStr, '03:00:59');
+
+    // 跨檔追加時，若後匯入檔成為穩定代表列，onDuplicate 仍須以實際保留列為比對列
+    const crossHeader = ['車號', '時間', '來源', '備註', '經緯度'];
+    const crossRow = ['AAA1111', '115/12/01 22:10:00', '臺南市', '點A', '(23.04,120.24)'];
+    const recB = Parser.parseRows([crossHeader, crossRow], 'fileB.xlsx', 'Sheet1').records;
+    const recA = Parser.parseRows([crossHeader, crossRow], 'fileA.xlsx', 'Sheet1').records;
+    const crossSeen = [];
+    const crossMerged = Analyzer.mergeUniqueRecords(recB, recA, (kept, dup) => crossSeen.push([kept.fileName, dup.fileName]));
+    assert.equal(crossMerged.records[0].fileName, 'fileA.xlsx');
+    assert.deepEqual(crossSeen, [['fileA.xlsx', 'fileB.xlsx']]);
 });
 
 test('分析條件與核對表保留自選小時和實際搜尋範圍，六表寫入凍結窗格及自動篩選', () => {

@@ -331,6 +331,7 @@
     }
 
     $('btnResetScope').addEventListener('click', () => {
+        if (state.allRecords.length === 0) return;
         clearScope(ALL_DAY);
         state.enableDedup = false;
         state.dedupSeconds = 15;
@@ -568,6 +569,7 @@
             state.recordsLimit = RECORDS_PAGE_SIZE;
 
             $('btnAudit').classList.remove('hidden');
+            $('btnResetScope').disabled = false;
             els.emptyStage.classList.add('hidden');
             els.btnExport.disabled = false;
             els.btnAppendLabel.classList.remove('hidden');

@@ -1,6 +1,6 @@
-# 📓 車行軌跡手帳 — 車牌辨識紀錄離線分析工具 (v1.1.0)
+# 📓 車行軌跡手帳 — 車牌辨識紀錄離線分析工具 (v1.1.1)
 
-[![Version](https://img.shields.io/badge/version-v1.1.0-2B4C6F.svg)](https://github.com/lianghao02/LPR-Track-Analyzer)
+[![Version](https://img.shields.io/badge/version-v1.1.1-2B4C6F.svg)](https://github.com/lianghao02/LPR-Track-Analyzer)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-線上即開即用-3D6B55.svg)](https://lianghao02.github.io/LPR-Track-Analyzer/)
 [![Map](https://img.shields.io/badge/Map-Leaflet.js-1E4E79.svg)](https://leafletjs.com)
 [![Offline](https://img.shields.io/badge/Privacy-100%25%20本機離線運算-B04136.svg)](#隱私與資安防禦)

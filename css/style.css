@@ -2750,7 +2750,8 @@ button:focus:not(:focus-visible) {
     flex: none;
     cursor: pointer;
 }
-.scope-reset:hover, .vr-only:hover { background: var(--pen-blue); color: white; }
+.scope-reset:hover:not(:disabled), .vr-only:hover { background: var(--pen-blue); color: white; }
+.scope-reset:disabled { opacity: 0.45; cursor: not-allowed; }
 .vr-plate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; border: 0; cursor: pointer; }
 .vr-exclude { opacity: 1; color: #626e7e; font-size: 12px; }
 .vr-check { width: 16px; height: 16px; }

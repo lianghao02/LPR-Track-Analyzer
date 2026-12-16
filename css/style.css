@@ -1950,6 +1950,7 @@ button:focus:not(:focus-visible) {
     line-height: 1.4;
     color: var(--ink-muted);
     margin-top: 2px;
+    white-space: normal;
 }
 
 /* ---------- 底部寬版可一鍵收折時間軸（冷霧藍操作台 × 純白圖表槽） ---------- */

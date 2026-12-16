@@ -47,7 +47,7 @@
         showTrack: true,
         showHotspotSize: true,
         softTiles: true,
-        basemap: 'paper',
+        basemap: 'nlsc',
 
         // 匯入統計（可逐層核對總讀入列 → 無效列 / 匯入重複列 → 分析用列）
         importStats: {

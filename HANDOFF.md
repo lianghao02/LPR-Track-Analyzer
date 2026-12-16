@@ -1,13 +1,23 @@
 # 車行軌跡手帳｜第一階段 UX 與資料核對交接
 
-2026-12-13 ｜ v1.1.1 完成本機修訂、補丁驗證與版本同步。版本內容見 [更新紀錄](CHANGELOG.md)。
+2026-12-16 ｜ `main` 已合併「預設底圖改回國土測繪中文圖＋圖層提示折行」修訂（承接 v1.1.1）。版本內容見 [更新紀錄](CHANGELOG.md)。
 
 | 項目 | 內容 |
 | --- | --- |
 | Repository | `lianghao02/LPR-Track-Analyzer` · `21_LPR-Track-Analyzer` |
-| Branch / A–G 基準 SHA | `main` · `68467e71d121e7712b79ed582e90f76202efb3e8` |
-| Skill Version / Task Type | v1.0.0 · IMPROVE → HANDOFF |
-| 交接入口 | [操作說明](README.md) · [實作與驗收計畫](IMPLEMENTATION_PLAN.md) |
+| Branch / 基準 | `main`（v1.1.1 對應 `4ce1ceb`、`AGENTS.md` 對應 `a0a471d`） |
+| Skill Version / Task Type | v1.0.0 · FIX → HANDOFF |
+| 交接入口 | [操作說明](README.md) · [專案規範](AGENTS.md) · [實作與驗收計畫](IMPLEMENTATION_PLAN.md) |
+
+## 2026-12-16 修訂摘要
+
+- **已完成修訂並推送 `origin/main`**：
+  - 依使用者指示將預設底圖由離線紙面改為**國土測繪中文圖（`nlsc`）**：修改 `js/app.js`、`js/map.js`、`index.html`，同步更新 `AGENTS.md` 與 `README.md` 說明。保留斷網／圖磚失敗（≥ 4 塊）自動降級至離線紙面模式與提示列，以及手動切換並記憶為 `paper` 後重開零外連行為。
+  - 修正圖層浮動選單 `.layer-privacy-note` 溢位問題：於 `css/style.css` 加上 `white-space: normal;`。
+- **已完成驗證**：
+  - 6 支 `js/*.js` 語法全過，`node --test tests/analyzer.test.js` 通過（合成 13/13＋兩份授權實檔各 14/14，原檔 SHA-256 前後一致），`git diff --check` 無格式錯誤。
+  - 無頭 Chrome（`1440×900`）實測：首次啟動請求 `wmts.nlsc.gov.tw`（24 塊）、斷網自動降級回 `paper` 並顯示離線橫幅、記憶 `paper` 後重載外部請求為 0 次、`.layer-privacy-note` 無向右溢位（`noteRight: 1336 <= popRight: 1348`）。
+- **下一步**：針對 15～40 台車多車實務匯入情境進行 UI／UX 全面診斷與後續優化規劃。
 
 ## 基準與工作範圍
 

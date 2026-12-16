@@ -131,7 +131,7 @@
         const markerLayer = L.layerGroup().addTo(map);
         const highlightLayer = L.layerGroup().addTo(map);
 
-        const initialBasemap = cb.initialBasemap || 'paper';
+        const initialBasemap = cb.initialBasemap || 'nlsc';
         const initialSoftTiles = cb.softTiles !== undefined ? Boolean(cb.softTiles) : true;
         let currentTileLayer = null;
         let currentBasemap = initialBasemap;
@@ -147,7 +147,7 @@
         }
 
         function setBasemap(mode) {
-            currentBasemap = mode || 'paper';
+            currentBasemap = mode || 'nlsc';
             tileSuccessCount = 0;
             tileErrorCount = 0;
 
